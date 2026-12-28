@@ -1,0 +1,92 @@
+services:
+  postgres:
+    image: postgres:18-alpine
+    container_name: smartrent-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-smartrent}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_in_env}
+      TZ: Asia/Shanghai
+    ports:
+      - "${PG_PORT:-5432}:5432"
+    volumes:
+      - smartrent_pg_data:/var/lib/postgresql
+      - ./sql/postgresql/ry_20260417.pg.sql:/docker-entrypoint-initdb.d/01-ry.sql:ro
+      - ./sql/postgresql/quartz.pg.sql:/docker-entrypoint-initdb.d/02-quartz.sql:ro
+      - ./sql/postgresql/sr_schema.pg.sql:/docker-entrypoint-initdb.d/03-sr-schema.sql:ro
+      - ./sql/postgresql/sr_menu.pg.sql:/docker-entrypoint-initdb.d/04-sr-menu.sql:ro
+      - ./sql/postgresql/sr_data.pg.sql:/docker-entrypoint-initdb.d/05-sr-data.sql:ro
+      - ./sql/postgresql/fix_sequences.pg.sql:/docker-entrypoint-initdb.d/06-fix-sequences.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-smartrent}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7-alpine
+    container_name: smartrent-redis
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    command:
+      - sh
+      - -c
+      - 'if [ -n "$$REDIS_PASSWORD" ]; then exec redis-server --appendonly yes --requirepass "$$REDIS_PASSWORD"; else exec redis-server --appendonly yes; fi'
+    volumes:
+      - smartrent_redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", 'if [ -n "$$REDIS_PASSWORD" ]; then REDISCLI_AUTH="$$REDIS_PASSWORD" redis-cli ping; else redis-cli ping; fi']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backend:
+    build:
+      context: .
+      dockerfile: sr-backend/Dockerfile
+    container_name: smartrent-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-smartrent}
+      DB_USERNAME: ${DB_USERNAME:-postgres}
+      DB_PASSWORD: ${DB_PASSWORD:-change_me_in_env}
+      DRUID_USERNAME: ${DRUID_USERNAME:-admin}
+      DRUID_PASSWORD: ${DRUID_PASSWORD:-change_me_in_env}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_DATABASE: ${REDIS_DATABASE:-1}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      JWT_SECRET: ${JWT_SECRET:-smartrent-dev-only-change-in-prod-32bytes}
+      SMARTRENT_KNOWLEDGE_DIR: /app/docs/knowledge
+      SMARTRENT_UPLOAD_PATH: /app/upload
+      AI_BASE_URL: ${AI_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      AI_API_KEY: ${AI_API_KEY:-sk-placeholder}
+      AI_MODEL: ${AI_MODEL:-qwen3.8-flash}
+      AI_TIMEOUT_SECONDS: ${AI_TIMEOUT_SECONDS:-45}
+      ALLOWED_DOMAINS: ${ALLOWED_DOMAINS:-localhost,127.0.0.1}
+    ports:
+      - "${BACKEND_PORT:-8088}:8088"
+    volumes:
+      - ./docs/knowledge:/app/docs/knowledge:ro
+      - smartrent_uploads:/app/upload
+
+  frontend:
+    build:
+      context: ./sr-frontend
+      dockerfile: Dockerfile
+    container_name: smartrent-frontend
+    depends_on:
+      - backend
+    ports:
+      - "${FRONTEND_PORT:-8098}:80"
+
+volumes:
+  smartrent_pg_data:
+  smartrent_redis_data:
+  smartrent_uploads:

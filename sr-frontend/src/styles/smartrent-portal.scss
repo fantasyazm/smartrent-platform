@@ -1,0 +1,168 @@
+/* SmartRent 暖白建筑极简风 Design Tokens（对齐 DESIGN.md） */
+.sr-portal {
+  --bg-canvas: #FAF9F6;
+  --bg-surface: #FFFFFF;
+  --bg-subtle: #F3F1EC;
+  --ink-primary: #18181B;
+  --ink-secondary: #52525B;
+  --ink-muted: #8B8982;
+  --accent: #B85D43;
+  --accent-soft: #F8ECE8;
+  --border-subtle: #E8E5DF;
+  --border-hover: #CFC9BE;
+  --success: #2E7D5B;
+  --success-bg: #ECF6F1;
+  --warning: #B87323;
+  --warning-bg: #FDF5EA;
+  --danger: #C93B3B;
+  --danger-bg: #FDF0F0;
+
+  min-height: 100vh;
+  background: var(--bg-canvas);
+  color: var(--ink-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.sr-portal-nav {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: rgba(250, 249, 246, 0.88);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.sr-portal-nav-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 24px;
+  height: 64px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.sr-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  font-size: 18px;
+  color: var(--ink-primary);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.sr-brand img {
+  width: 30px;
+  height: 30px;
+}
+
+.sr-brand-sub {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  margin-left: 6px;
+}
+
+.sr-nav-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sr-btn-ghost {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ink-secondary);
+  font-size: 14px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.sr-btn-ghost:hover {
+  background: var(--bg-subtle);
+  color: var(--ink-primary);
+}
+
+.sr-btn-dark {
+  background: var(--ink-primary);
+  color: #FFFFFF;
+  border: none;
+  padding: 9px 18px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.sr-btn-dark:hover {
+  background: #2E2E33;
+}
+
+.sr-btn-outline {
+  background: var(--bg-surface);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-subtle);
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 14px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.sr-btn-outline:hover {
+  border-color: var(--ink-primary);
+}
+
+.sr-container {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 28px 24px 64px;
+}
+
+.sr-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.sr-card-hover:hover {
+  transform: translateY(-2px);
+  border-color: var(--border-hover);
+  box-shadow: 0 12px 28px rgba(24, 24, 27, 0.06);
+}
+
+.sr-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 10px;
+  font-size: 12px;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+}
+
+.sr-price {
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.sr-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+}
+.sr-status-1 { background: var(--success-bg); color: var(--success); }
+.sr-status-2 { background: var(--warning-bg); color: var(--warning); }
+.sr-status-3 { background: var(--bg-subtle); color: var(--ink-secondary); }
+.sr-status-4 { background: var(--danger-bg); color: var(--danger); }
+.sr-status-0 { background: var(--accent-soft); color: var(--accent); }

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <parent>
+        <artifactId>smartrent</artifactId>
+        <groupId>com.smartrent</groupId>
+        <version>3.9.2</version>
+    </parent>
+    <modelVersion>4.0.0</modelVersion>
+    <packaging>jar</packaging>
+    <artifactId>sr-rental</artifactId>
+    <description>SmartRent 智慧租房核心业务模块（房源/预约/审批/合同/账单/工单/设备监测/Redis缓存与锁）</description>
+
+    <dependencies>
+        <dependency>
+            <groupId>com.smartrent</groupId>
+            <artifactId>sr-framework</artifactId>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <finalName>${project.artifactId}</finalName>
+    </build>
+</project>

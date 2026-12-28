@@ -1,0 +1,386 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.smartrent.rental.mapper.SrOpsMapper">
+
+    <!-- Booking -->
+    <select id="selectBookingList" resultType="com.smartrent.rental.domain.SrBooking">
+        SELECT b.booking_id AS bookingId, b.booking_no AS bookingNo, b.house_id AS houseId,
+               COALESCE(b.house_title, h.title) AS houseTitle, h.cover_url AS coverUrl,
+               b.tenant_id AS tenantId, b.tenant_name AS tenantName, b.tenant_phone AS tenantPhone,
+               b.landlord_id AS landlordId, b.visit_date AS visitDate, b.time_slot AS timeSlot,
+               b.note, b.status, b.audit_remark AS auditRemark,
+               b.create_time AS createTime, b.update_time AS updateTime
+        FROM sr_booking b
+        LEFT JOIN sr_house h ON b.house_id = h.house_id
+        <where>
+            <if test="houseId != null">AND b.house_id = #{houseId}</if>
+            <if test="tenantId != null">AND b.tenant_id = #{tenantId}</if>
+            <if test="landlordId != null">AND b.landlord_id = #{landlordId}</if>
+            <if test="status != null and status != ''">AND b.status = #{status}</if>
+            <if test="tenantName != null and tenantName != ''">AND b.tenant_name ILIKE CONCAT('%', #{tenantName}, '%')</if>
+            <if test="bookingNo != null and bookingNo != ''">AND b.booking_no ILIKE CONCAT('%', #{bookingNo}, '%')</if>
+        </where>
+        ORDER BY b.booking_id DESC
+    </select>
+
+    <select id="selectBookingById" resultType="com.smartrent.rental.domain.SrBooking">
+        SELECT booking_id AS bookingId, booking_no AS bookingNo, house_id AS houseId, house_title AS houseTitle,
+               tenant_id AS tenantId, tenant_name AS tenantName, tenant_phone AS tenantPhone,
+               landlord_id AS landlordId, visit_date AS visitDate, time_slot AS timeSlot,
+               note, status, audit_remark AS auditRemark, create_time AS createTime, update_time AS updateTime
+        FROM sr_booking WHERE booking_id = #{bookingId}
+    </select>
+
+    <select id="countActiveBookingSlot" resultType="int">
+        SELECT COUNT(*) FROM sr_booking
+        WHERE house_id = #{houseId} AND visit_date = #{visitDate} AND time_slot = #{timeSlot}
+          AND status IN ('0', '1')
+    </select>
+
+    <insert id="insertBooking" useGeneratedKeys="true" keyProperty="bookingId">
+        INSERT INTO sr_booking(booking_no, house_id, house_title, tenant_id, tenant_name, tenant_phone, landlord_id, visit_date, time_slot, note, status)
+        VALUES(#{bookingNo}, #{houseId}, #{houseTitle}, #{tenantId}, #{tenantName}, #{tenantPhone}, #{landlordId}, #{visitDate}, #{timeSlot}, #{note}, COALESCE(#{status}, '0'))
+    </insert>
+
+    <update id="updateBookingStatus">
+        UPDATE sr_booking SET status = #{status}, audit_remark = #{auditRemark}, update_time = CURRENT_TIMESTAMP
+        WHERE booking_id = #{bookingId}
+    </update>
+
+    <!-- Audit Record -->
+    <select id="selectAuditList" resultType="com.smartrent.rental.domain.SrAuditRecord">
+        SELECT record_id AS recordId, target_type AS targetType, target_id AS targetId, action,
+               auditor_id AS auditorId, auditor_name AS auditorName, opinion, create_time AS createTime
+        FROM sr_audit_record
+        <where>
+            <if test="targetType != null and targetType != ''">AND target_type = #{targetType}</if>
+            <if test="targetId != null">AND target_id = #{targetId}</if>
+            <if test="action != null and action != ''">AND action = #{action}</if>
+        </where>
+        ORDER BY record_id DESC
+    </select>
+
+    <insert id="insertAuditRecord" useGeneratedKeys="true" keyProperty="recordId">
+        INSERT INTO sr_audit_record(target_type, target_id, action, auditor_id, auditor_name, opinion)
+        VALUES(#{targetType}, #{targetId}, #{action}, #{auditorId}, #{auditorName}, #{opinion})
+    </insert>
+
+    <!-- Contract -->
+    <select id="selectContractList" resultType="com.smartrent.rental.domain.SrContract">
+        SELECT contract_id AS contractId, contract_no AS contractNo, house_id AS houseId,
+               house_title AS houseTitle, tenant_id AS tenantId, tenant_name AS tenantName,
+               tenant_phone AS tenantPhone, landlord_id AS landlordId, landlord_name AS landlordName,
+               TO_CHAR(start_date, 'YYYY-MM-DD') AS startDate, TO_CHAR(end_date, 'YYYY-MM-DD') AS endDate,
+               monthly_rent AS monthlyRent, deposit, pay_cycle AS payCycle, status,
+               sign_time AS signTime, remark, create_by AS createBy, create_time AS createTime, update_time AS updateTime
+        FROM sr_contract
+        <where>
+            <if test="tenantId != null">AND tenant_id = #{tenantId}</if>
+            <if test="landlordId != null">AND landlord_id = #{landlordId}</if>
+            <if test="status != null and status != ''">AND status = #{status}</if>
+            <if test="tenantName != null and tenantName != ''">AND tenant_name ILIKE CONCAT('%', #{tenantName}, '%')</if>
+            <if test="contractNo != null and contractNo != ''">AND contract_no ILIKE CONCAT('%', #{contractNo}, '%')</if>
+        </where>
+        ORDER BY contract_id DESC
+    </select>
+
+    <select id="selectContractById" resultType="com.smartrent.rental.domain.SrContract">
+        SELECT contract_id AS contractId, contract_no AS contractNo, house_id AS houseId,
+               house_title AS houseTitle, tenant_id AS tenantId, tenant_name AS tenantName,
+               tenant_phone AS tenantPhone, landlord_id AS landlordId, landlord_name AS landlordName,
+               TO_CHAR(start_date, 'YYYY-MM-DD') AS startDate, TO_CHAR(end_date, 'YYYY-MM-DD') AS endDate,
+               monthly_rent AS monthlyRent, deposit, pay_cycle AS payCycle, status,
+               sign_time AS signTime, remark, create_by AS createBy, create_time AS createTime, update_time AS updateTime
+        FROM sr_contract WHERE contract_id = #{contractId}
+    </select>
+
+    <insert id="insertContract" useGeneratedKeys="true" keyProperty="contractId">
+        INSERT INTO sr_contract(contract_no, house_id, house_title, tenant_id, tenant_name, tenant_phone,
+                                landlord_id, landlord_name, start_date, end_date, monthly_rent, deposit,
+                                pay_cycle, status, remark, create_by)
+        VALUES(#{contractNo}, #{houseId}, #{houseTitle}, #{tenantId}, #{tenantName}, #{tenantPhone},
+               #{landlordId}, #{landlordName}, #{startDate}::date, #{endDate}::date, #{monthlyRent}, #{deposit},
+               COALESCE(#{payCycle}, '押一付三'), COALESCE(#{status}, '1'), #{remark}, #{createBy})
+    </insert>
+
+    <update id="updateContractStatus">
+        UPDATE sr_contract SET status = #{status}, update_time = CURRENT_TIMESTAMP WHERE contract_id = #{contractId}
+    </update>
+
+    <!-- Bill -->
+    <select id="selectBillList" resultType="com.smartrent.rental.domain.SrBill">
+        SELECT bill_id AS billId, bill_no AS billNo, contract_id AS contractId, house_id AS houseId,
+               house_title AS houseTitle, tenant_id AS tenantId, tenant_name AS tenantName,
+               bill_type AS billType, bill_period AS billPeriod, amount,
+               TO_CHAR(due_date, 'YYYY-MM-DD') AS dueDate, pay_time AS payTime,
+               pay_method AS payMethod, status, remark, create_time AS createTime, update_time AS updateTime
+        FROM sr_bill
+        <where>
+            <if test="tenantId != null">AND tenant_id = #{tenantId}</if>
+            <if test="contractId != null">AND contract_id = #{contractId}</if>
+            <if test="billType != null and billType != ''">AND bill_type = #{billType}</if>
+            <if test="status != null and status != ''">AND status = #{status}</if>
+            <if test="tenantName != null and tenantName != ''">AND tenant_name ILIKE CONCAT('%', #{tenantName}, '%')</if>
+        </where>
+        ORDER BY bill_id DESC
+    </select>
+
+    <select id="selectBillById" resultType="com.smartrent.rental.domain.SrBill">
+        SELECT bill_id AS billId, bill_no AS billNo, contract_id AS contractId, house_id AS houseId,
+               house_title AS houseTitle, tenant_id AS tenantId, tenant_name AS tenantName,
+               bill_type AS billType, bill_period AS billPeriod, amount,
+               TO_CHAR(due_date, 'YYYY-MM-DD') AS dueDate, pay_time AS payTime,
+               pay_method AS payMethod, status, remark, create_time AS createTime, update_time AS updateTime
+        FROM sr_bill WHERE bill_id = #{billId}
+    </select>
+
+    <insert id="insertBill" useGeneratedKeys="true" keyProperty="billId">
+        INSERT INTO sr_bill(bill_no, contract_id, house_id, house_title, tenant_id, tenant_name,
+                            bill_type, bill_period, amount, due_date, status, remark)
+        VALUES(#{billNo}, #{contractId}, #{houseId}, #{houseTitle}, #{tenantId}, #{tenantName},
+               #{billType}, #{billPeriod}, #{amount}, #{dueDate}::date, COALESCE(#{status}, '0'), #{remark})
+    </insert>
+
+    <update id="payBill">
+        UPDATE sr_bill SET status = '1', pay_time = CURRENT_TIMESTAMP, pay_method = COALESCE(#{payMethod}, '在线模拟支付'), update_time = CURRENT_TIMESTAMP
+        WHERE bill_id = #{billId}
+    </update>
+
+    <update id="updateBillStatus">
+        UPDATE sr_bill SET status = #{status}, update_time = CURRENT_TIMESTAMP WHERE bill_id = #{billId}
+    </update>
+
+    <!-- Service Order -->
+    <select id="selectOrderList" resultType="com.smartrent.rental.domain.SrServiceOrder">
+        SELECT order_id AS orderId, order_no AS orderNo, house_id AS houseId, house_title AS houseTitle,
+               tenant_id AS tenantId, tenant_name AS tenantName, tenant_phone AS tenantPhone,
+               service_type AS serviceType, urgency, expect_time AS expectTime, description,
+               fee, assignee_name AS assigneeName, handle_result AS handleResult, status,
+               create_time AS createTime, update_time AS updateTime
+        FROM sr_service_order
+        <where>
+            <if test="tenantId != null">AND tenant_id = #{tenantId}</if>
+            <if test="serviceType != null and serviceType != ''">AND service_type = #{serviceType}</if>
+            <if test="urgency != null and urgency != ''">AND urgency = #{urgency}</if>
+            <if test="status != null and status != ''">AND status = #{status}</if>
+            <if test="tenantName != null and tenantName != ''">AND tenant_name ILIKE CONCAT('%', #{tenantName}, '%')</if>
+        </where>
+        ORDER BY order_id DESC
+    </select>
+
+    <select id="selectOrderById" resultType="com.smartrent.rental.domain.SrServiceOrder">
+        SELECT order_id AS orderId, order_no AS orderNo, house_id AS houseId, house_title AS houseTitle,
+               tenant_id AS tenantId, tenant_name AS tenantName, tenant_phone AS tenantPhone,
+               service_type AS serviceType, urgency, expect_time AS expectTime, description,
+               fee, assignee_name AS assigneeName, handle_result AS handleResult, status,
+               create_time AS createTime, update_time AS updateTime
+        FROM sr_service_order WHERE order_id = #{orderId}
+    </select>
+
+    <insert id="insertOrder" useGeneratedKeys="true" keyProperty="orderId">
+        INSERT INTO sr_service_order(order_no, house_id, house_title, tenant_id, tenant_name, tenant_phone,
+                                     service_type, urgency, expect_time, description, fee, status)
+        VALUES(#{orderNo}, #{houseId}, #{houseTitle}, #{tenantId}, #{tenantName}, #{tenantPhone},
+               #{serviceType}, COALESCE(#{urgency}, '常规'), #{expectTime}, #{description}, COALESCE(#{fee}, 0), '0')
+    </insert>
+
+    <update id="updateOrder">
+        UPDATE sr_service_order
+        <set>
+            <if test="assigneeName != null">assignee_name = #{assigneeName},</if>
+            <if test="handleResult != null">handle_result = #{handleResult},</if>
+            <if test="fee != null">fee = #{fee},</if>
+            <if test="status != null and status != ''">status = #{status},</if>
+            update_time = CURRENT_TIMESTAMP
+        </set>
+        WHERE order_id = #{orderId}
+    </update>
+
+    <!-- Device -->
+    <select id="selectDeviceList" resultType="com.smartrent.rental.domain.SrDevice">
+        SELECT device_id AS deviceId, device_code AS deviceCode, device_name AS deviceName,
+               device_type AS deviceType, house_id AS houseId, house_title AS houseTitle,
+               location_desc AS locationDesc, battery_pct AS batteryPct, online_status AS onlineStatus,
+               last_value AS lastValue, last_report_time AS lastReportTime, remark, create_time AS createTime
+        FROM sr_device
+        <where>
+            <if test="deviceType != null and deviceType != ''">AND device_type = #{deviceType}</if>
+            <if test="houseId != null">AND house_id = #{houseId}</if>
+            <if test="onlineStatus != null and onlineStatus != ''">AND online_status = #{onlineStatus}</if>
+            <if test="deviceName != null and deviceName != ''">AND device_name ILIKE CONCAT('%', #{deviceName}, '%')</if>
+        </where>
+        ORDER BY device_id ASC
+    </select>
+
+    <select id="selectDeviceById" resultType="com.smartrent.rental.domain.SrDevice">
+        SELECT device_id AS deviceId, device_code AS deviceCode, device_name AS deviceName,
+               device_type AS deviceType, house_id AS houseId, house_title AS houseTitle,
+               location_desc AS locationDesc, battery_pct AS batteryPct, online_status AS onlineStatus,
+               last_value AS lastValue, last_report_time AS lastReportTime, remark, create_time AS createTime
+        FROM sr_device WHERE device_id = #{deviceId}
+    </select>
+
+    <insert id="insertDevice" useGeneratedKeys="true" keyProperty="deviceId">
+        INSERT INTO sr_device(device_code, device_name, device_type, house_id, house_title, location_desc, battery_pct, online_status, last_value, remark)
+        VALUES(#{deviceCode}, #{deviceName}, #{deviceType}, #{houseId}, #{houseTitle}, #{locationDesc}, COALESCE(#{batteryPct}, 100), COALESCE(#{onlineStatus}, '1'), #{lastValue}, #{remark})
+    </insert>
+
+    <update id="updateDevice">
+        UPDATE sr_device
+        <set>
+            <if test="deviceName != null and deviceName != ''">device_name = #{deviceName},</if>
+            <if test="locationDesc != null">location_desc = #{locationDesc},</if>
+            <if test="batteryPct != null">battery_pct = #{batteryPct},</if>
+            <if test="onlineStatus != null and onlineStatus != ''">online_status = #{onlineStatus},</if>
+            <if test="lastValue != null">last_value = #{lastValue},</if>
+            <if test="lastReportTime != null">last_report_time = #{lastReportTime},</if>
+            <if test="remark != null">remark = #{remark},</if>
+        </set>
+        WHERE device_id = #{deviceId}
+    </update>
+
+    <delete id="deleteDeviceById">
+        DELETE FROM sr_device WHERE device_id = #{deviceId}
+    </delete>
+
+    <!-- Alert Rule -->
+    <select id="selectAlertRuleList" resultType="com.smartrent.rental.domain.SrAlertRule">
+        SELECT rule_id AS ruleId, rule_name AS ruleName, device_type AS deviceType,
+               metric_name AS metricName, compare_op AS compareOp, threshold_val AS thresholdVal,
+               unit, severity, enabled, description, create_time AS createTime
+        FROM sr_alert_rule
+        <where>
+            <if test="deviceType != null and deviceType != ''">AND device_type = #{deviceType}</if>
+            <if test="enabled != null and enabled != ''">AND enabled = #{enabled}</if>
+            <if test="ruleName != null and ruleName != ''">AND rule_name ILIKE CONCAT('%', #{ruleName}, '%')</if>
+        </where>
+        ORDER BY rule_id ASC
+    </select>
+
+    <select id="selectEnabledRulesByType" resultType="com.smartrent.rental.domain.SrAlertRule">
+        SELECT rule_id AS ruleId, rule_name AS ruleName, device_type AS deviceType,
+               metric_name AS metricName, compare_op AS compareOp, threshold_val AS thresholdVal,
+               unit, severity, enabled, description, create_time AS createTime
+        FROM sr_alert_rule WHERE enabled = '1' AND device_type = #{deviceType}
+    </select>
+
+    <insert id="insertAlertRule" useGeneratedKeys="true" keyProperty="ruleId">
+        INSERT INTO sr_alert_rule(rule_name, device_type, metric_name, compare_op, threshold_val, unit, severity, enabled, description)
+        VALUES(#{ruleName}, #{deviceType}, #{metricName}, #{compareOp}, #{thresholdVal}, #{unit}, COALESCE(#{severity}, '一般'), COALESCE(#{enabled}, '1'), #{description})
+    </insert>
+
+    <update id="updateAlertRule">
+        UPDATE sr_alert_rule
+        <set>
+            <if test="ruleName != null and ruleName != ''">rule_name = #{ruleName},</if>
+            <if test="deviceType != null and deviceType != ''">device_type = #{deviceType},</if>
+            <if test="metricName != null and metricName != ''">metric_name = #{metricName},</if>
+            <if test="compareOp != null and compareOp != ''">compare_op = #{compareOp},</if>
+            <if test="thresholdVal != null">threshold_val = #{thresholdVal},</if>
+            <if test="unit != null">unit = #{unit},</if>
+            <if test="severity != null">severity = #{severity},</if>
+            <if test="enabled != null and enabled != ''">enabled = #{enabled},</if>
+            <if test="description != null">description = #{description},</if>
+        </set>
+        WHERE rule_id = #{ruleId}
+    </update>
+
+    <delete id="deleteAlertRuleById">
+        DELETE FROM sr_alert_rule WHERE rule_id = #{ruleId}
+    </delete>
+
+    <!-- Device Data & Alerts -->
+    <select id="selectDeviceDataList" resultType="com.smartrent.rental.domain.SrDeviceData">
+        SELECT data_id AS dataId, device_id AS deviceId, device_name AS deviceName,
+               house_id AS houseId, house_title AS houseTitle, device_type AS deviceType,
+               metric_name AS metricName, metric_value AS metricValue, unit,
+               is_alert AS isAlert, alert_level AS alertLevel, alert_msg AS alertMsg,
+               handle_status AS handleStatus, handle_remark AS handleRemark, report_time AS reportTime
+        FROM sr_device_data
+        <where>
+            <if test="deviceId != null">AND device_id = #{deviceId}</if>
+            <if test="deviceType != null and deviceType != ''">AND device_type = #{deviceType}</if>
+            <if test="isAlert != null and isAlert != ''">AND is_alert = #{isAlert}</if>
+            <if test="handleStatus != null and handleStatus != ''">AND handle_status = #{handleStatus}</if>
+            <if test="deviceName != null and deviceName != ''">AND device_name ILIKE CONCAT('%', #{deviceName}, '%')</if>
+        </where>
+        ORDER BY report_time DESC, data_id DESC
+    </select>
+
+    <insert id="insertDeviceData" useGeneratedKeys="true" keyProperty="dataId">
+        INSERT INTO sr_device_data(device_id, device_name, house_id, house_title, device_type,
+                                   metric_name, metric_value, unit, is_alert, alert_level,
+                                   alert_msg, handle_status, handle_remark)
+        VALUES(#{deviceId}, #{deviceName}, #{houseId}, #{houseTitle}, #{deviceType},
+               #{metricName}, #{metricValue}, #{unit}, COALESCE(#{isAlert}, '0'), #{alertLevel},
+               #{alertMsg}, COALESCE(#{handleStatus}, '0'), #{handleRemark})
+    </insert>
+
+    <update id="handleDeviceAlert">
+        UPDATE sr_device_data SET handle_status = '2', handle_remark = #{handleRemark}
+        WHERE data_id = #{dataId}
+    </update>
+
+    <!-- Dashboard Stats -->
+    <select id="selectOverviewCounts" resultType="map">
+        SELECT
+            (SELECT COUNT(*) FROM sr_house) AS "totalHouses",
+            (SELECT COUNT(*) FROM sr_house WHERE status = '1') AS "availableHouses",
+            (SELECT COUNT(*) FROM sr_house WHERE status = '3') AS "rentedHouses",
+            (SELECT COUNT(*) FROM sr_community) AS "totalCommunities",
+            (SELECT COUNT(*) FROM sr_booking WHERE status = '0') AS "pendingBookings",
+            (SELECT COUNT(*) FROM sr_contract WHERE status = '1') AS "activeContracts",
+            (SELECT COUNT(*) FROM sr_service_order WHERE status IN ('0', '1')) AS "openOrders",
+            (SELECT COUNT(*) FROM sr_device) AS "totalDevices",
+            (SELECT COUNT(*) FROM sr_device WHERE online_status = '1') AS "onlineDevices",
+            (SELECT COUNT(*) FROM sr_device_data WHERE is_alert = '1' AND handle_status = '1') AS "pendingAlerts",
+            (SELECT COALESCE(SUM(amount), 0) FROM sr_bill WHERE status = '1') AS "paidAmount",
+            (SELECT COALESCE(SUM(amount), 0) FROM sr_bill WHERE status IN ('0', '2')) AS "unpaidAmount"
+    </select>
+
+    <select id="selectHouseStatusDistribution" resultType="map">
+        SELECT
+            CASE status
+                WHEN '0' THEN '待审核'
+                WHEN '1' THEN '空置上架'
+                WHEN '2' THEN '预约中'
+                WHEN '3' THEN '已出租'
+                WHEN '4' THEN '维护中'
+                ELSE '其他'
+            END AS name,
+            COUNT(*) AS value
+        FROM sr_house GROUP BY status ORDER BY status
+    </select>
+
+    <select id="selectDistrictStats" resultType="map">
+        SELECT c.district AS name,
+               COUNT(h.house_id) AS value,
+               COALESCE(ROUND(AVG(h.rent_price), 0), 0) AS "avgPrice"
+        FROM sr_community c
+        LEFT JOIN sr_house h ON c.community_id = h.community_id
+        GROUP BY c.district ORDER BY value DESC
+    </select>
+
+    <select id="selectBillStatusDistribution" resultType="map">
+        SELECT
+            CASE status
+                WHEN '0' THEN '待支付'
+                WHEN '1' THEN '已支付'
+                WHEN '2' THEN '已逾期'
+                ELSE '已作废'
+            END AS name,
+            COALESCE(SUM(amount), 0) AS value
+        FROM sr_bill GROUP BY status ORDER BY status
+    </select>
+
+    <select id="selectAlertSeverityDistribution" resultType="map">
+        SELECT COALESCE(alert_level, '一般') AS name, COUNT(*) AS value
+        FROM sr_device_data WHERE is_alert = '1'
+        GROUP BY alert_level
+    </select>
+
+    <select id="selectOrderTypeDistribution" resultType="map">
+        SELECT service_type AS name, COUNT(*) AS value
+        FROM sr_service_order GROUP BY service_type ORDER BY value DESC
+    </select>
+</mapper>

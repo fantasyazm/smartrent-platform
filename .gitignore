@@ -1,0 +1,42 @@
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Java / Maven
+target/
+**/target/
+*.jar
+*.war
+*.ear
+*.class
+hs_err_pid*
+.mvn/timing.properties
+
+# Node / Frontend
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+dist-ssr/
+*.local
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Logs & Runtime Uploads
+logs/
+**/logs/
+*.log
+upload/
+**/upload/
+
+# IDE & OS
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

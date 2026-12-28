@@ -1,0 +1,206 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.smartrent.rental.mapper.SrHouseMapper">
+
+    <select id="selectCommunityList" resultType="com.smartrent.rental.domain.SrCommunity">
+        SELECT c.community_id AS communityId, c.name, c.district, c.subway_line AS subwayLine,
+               c.address, c.build_year AS buildYear, c.property_fee AS propertyFee,
+               c.total_buildings AS totalBuildings, c.status, c.remark,
+               c.create_by AS createBy, c.create_time AS createTime,
+               c.update_by AS updateBy, c.update_time AS updateTime,
+               (SELECT COUNT(*) FROM sr_house h WHERE h.community_id = c.community_id) AS houseCount
+        FROM sr_community c
+        <where>
+            <if test="name != null and name != ''">AND c.name ILIKE CONCAT('%', #{name}, '%')</if>
+            <if test="district != null and district != ''">AND c.district = #{district}</if>
+            <if test="status != null and status != ''">AND c.status = #{status}</if>
+        </where>
+        ORDER BY c.community_id ASC
+    </select>
+
+    <select id="selectCommunityById" resultType="com.smartrent.rental.domain.SrCommunity">
+        SELECT community_id AS communityId, name, district, subway_line AS subwayLine,
+               address, build_year AS buildYear, property_fee AS propertyFee,
+               total_buildings AS totalBuildings, status, remark,
+               create_by AS createBy, create_time AS createTime,
+               update_by AS updateBy, update_time AS updateTime
+        FROM sr_community WHERE community_id = #{communityId}
+    </select>
+
+    <insert id="insertCommunity" useGeneratedKeys="true" keyProperty="communityId">
+        INSERT INTO sr_community(name, district, subway_line, address, build_year, property_fee, total_buildings, status, remark, create_by)
+        VALUES(#{name}, #{district}, #{subwayLine}, #{address}, #{buildYear}, #{propertyFee}, #{totalBuildings}, COALESCE(#{status}, '0'), #{remark}, #{createBy})
+    </insert>
+
+    <update id="updateCommunity">
+        UPDATE sr_community
+        <set>
+            <if test="name != null and name != ''">name = #{name},</if>
+            <if test="district != null and district != ''">district = #{district},</if>
+            <if test="subwayLine != null">subway_line = #{subwayLine},</if>
+            <if test="address != null and address != ''">address = #{address},</if>
+            <if test="buildYear != null">build_year = #{buildYear},</if>
+            <if test="propertyFee != null">property_fee = #{propertyFee},</if>
+            <if test="totalBuildings != null">total_buildings = #{totalBuildings},</if>
+            <if test="status != null and status != ''">status = #{status},</if>
+            <if test="remark != null">remark = #{remark},</if>
+            <if test="updateBy != null">update_by = #{updateBy},</if>
+            update_time = CURRENT_TIMESTAMP
+        </set>
+        WHERE community_id = #{communityId}
+    </update>
+
+    <delete id="deleteCommunityById">
+        DELETE FROM sr_community WHERE community_id = #{communityId}
+    </delete>
+
+    <sql id="houseColumns">
+        h.house_id AS houseId, h.community_id AS communityId,
+        c.name AS communityName, c.district, c.subway_line AS subwayLine,
+        h.landlord_id AS landlordId, h.landlord_name AS landlordName,
+        h.title, h.building_no AS buildingNo, h.room_no AS roomNo,
+        h.layout, h.area, h.floor_info AS floorInfo, h.orientation,
+        h.rent_price AS rentPrice, h.deposit_price AS depositPrice,
+        h.rent_type AS rentType, h.tags, h.cover_url AS coverUrl,
+        h.gallery_urls AS galleryUrls, h.description, h.status,
+        h.is_hot AS isHot, h.view_count AS viewCount,
+        h.create_by AS createBy, h.create_time AS createTime,
+        h.update_by AS updateBy, h.update_time AS updateTime
+    </sql>
+
+    <select id="selectHouseList" resultType="com.smartrent.rental.domain.SrHouse">
+        SELECT <include refid="houseColumns"/>
+        FROM sr_house h
+        LEFT JOIN sr_community c ON h.community_id = c.community_id
+        <where>
+            <if test="communityId != null">AND h.community_id = #{communityId}</if>
+            <if test="landlordId != null">AND h.landlord_id = #{landlordId}</if>
+            <if test="district != null and district != ''">AND c.district = #{district}</if>
+            <if test="rentType != null and rentType != ''">AND h.rent_type = #{rentType}</if>
+            <if test="layout != null and layout != ''">AND h.layout ILIKE CONCAT('%', #{layout}, '%')</if>
+            <if test="status != null and status != ''">AND h.status = #{status}</if>
+            <if test="isHot != null and isHot != ''">AND h.is_hot = #{isHot}</if>
+            <if test="minPrice != null">AND h.rent_price &gt;= #{minPrice}</if>
+            <if test="maxPrice != null">AND h.rent_price &lt;= #{maxPrice}</if>
+            <if test="keyword != null and keyword != ''">
+                AND (h.title ILIKE CONCAT('%', #{keyword}, '%')
+                  OR c.name ILIKE CONCAT('%', #{keyword}, '%')
+                  OR c.district ILIKE CONCAT('%', #{keyword}, '%')
+                  OR COALESCE(h.tags, '') ILIKE CONCAT('%', #{keyword}, '%'))
+            </if>
+            <if test="title != null and title != ''">AND h.title ILIKE CONCAT('%', #{title}, '%')</if>
+        </where>
+        ORDER BY h.is_hot DESC, h.house_id ASC
+    </select>
+
+    <select id="selectHotHouses" resultType="com.smartrent.rental.domain.SrHouse">
+        SELECT <include refid="houseColumns"/>
+        FROM sr_house h
+        LEFT JOIN sr_community c ON h.community_id = c.community_id
+        WHERE h.is_hot = '1' AND h.status IN ('1', '2')
+        ORDER BY h.view_count DESC, h.house_id ASC
+        LIMIT 6
+    </select>
+
+    <select id="selectHouseById" resultType="com.smartrent.rental.domain.SrHouse">
+        SELECT <include refid="houseColumns"/>
+        FROM sr_house h
+        LEFT JOIN sr_community c ON h.community_id = c.community_id
+        WHERE h.house_id = #{houseId}
+    </select>
+
+    <insert id="insertHouse" useGeneratedKeys="true" keyProperty="houseId">
+        INSERT INTO sr_house(community_id, landlord_id, landlord_name, title, building_no, room_no, layout, area, floor_info, orientation,
+                             rent_price, deposit_price, rent_type, tags, cover_url, gallery_urls, description, status, is_hot, create_by)
+        VALUES(#{communityId}, #{landlordId}, #{landlordName}, #{title}, #{buildingNo}, #{roomNo}, #{layout}, #{area}, #{floorInfo}, #{orientation},
+               #{rentPrice}, COALESCE(#{depositPrice}, #{rentPrice}), COALESCE(#{rentType}, '整租'), #{tags},
+               COALESCE(#{coverUrl}, '/images/smartrent/sr_room_01.png'), #{galleryUrls}, #{description},
+               COALESCE(#{status}, '1'), COALESCE(#{isHot}, '0'), #{createBy})
+    </insert>
+
+    <update id="updateHouse">
+        UPDATE sr_house
+        <set>
+            <if test="communityId != null">community_id = #{communityId},</if>
+            <if test="title != null and title != ''">title = #{title},</if>
+            <if test="buildingNo != null and buildingNo != ''">building_no = #{buildingNo},</if>
+            <if test="roomNo != null and roomNo != ''">room_no = #{roomNo},</if>
+            <if test="layout != null and layout != ''">layout = #{layout},</if>
+            <if test="area != null">area = #{area},</if>
+            <if test="floorInfo != null">floor_info = #{floorInfo},</if>
+            <if test="orientation != null">orientation = #{orientation},</if>
+            <if test="rentPrice != null">rent_price = #{rentPrice},</if>
+            <if test="depositPrice != null">deposit_price = #{depositPrice},</if>
+            <if test="rentType != null">rent_type = #{rentType},</if>
+            <if test="tags != null">tags = #{tags},</if>
+            <if test="coverUrl != null">cover_url = #{coverUrl},</if>
+            <if test="galleryUrls != null">gallery_urls = #{galleryUrls},</if>
+            <if test="description != null">description = #{description},</if>
+            <if test="status != null and status != ''">status = #{status},</if>
+            <if test="isHot != null and isHot != ''">is_hot = #{isHot},</if>
+            <if test="updateBy != null">update_by = #{updateBy},</if>
+            update_time = CURRENT_TIMESTAMP
+        </set>
+        WHERE house_id = #{houseId}
+    </update>
+
+    <update id="updateHouseStatus">
+        UPDATE sr_house SET status = #{status}, update_time = CURRENT_TIMESTAMP WHERE house_id = #{houseId}
+    </update>
+
+    <update id="incrementViewCount">
+        UPDATE sr_house SET view_count = COALESCE(view_count, 0) + 1 WHERE house_id = #{houseId}
+    </update>
+
+    <delete id="deleteHouseById">
+        DELETE FROM sr_house WHERE house_id = #{houseId}
+    </delete>
+
+    <select id="selectFavoriteHousesByUser" resultType="com.smartrent.rental.domain.SrHouse">
+        SELECT <include refid="houseColumns"/>, TRUE AS favorited
+        FROM sr_favorite f
+        INNER JOIN sr_house h ON f.house_id = h.house_id
+        LEFT JOIN sr_community c ON h.community_id = c.community_id
+        WHERE f.user_id = #{userId}
+        ORDER BY f.create_time DESC
+    </select>
+
+    <select id="selectFavorite" resultType="com.smartrent.rental.domain.SrFavorite">
+        SELECT favorite_id AS favoriteId, user_id AS userId, house_id AS houseId, create_time AS createTime
+        FROM sr_favorite WHERE user_id = #{userId} AND house_id = #{houseId}
+    </select>
+
+    <insert id="insertFavorite" useGeneratedKeys="true" keyProperty="favoriteId">
+        INSERT INTO sr_favorite(user_id, house_id) VALUES(#{userId}, #{houseId})
+        ON CONFLICT (user_id, house_id) DO NOTHING
+    </insert>
+
+    <delete id="deleteFavorite">
+        DELETE FROM sr_favorite WHERE user_id = #{userId} AND house_id = #{houseId}
+    </delete>
+
+    <select id="selectMessageList" resultType="com.smartrent.rental.domain.SrMessage">
+        SELECT message_id AS messageId, user_id AS userId, title, content, msg_type AS msgType,
+               is_read AS isRead, create_time AS createTime
+        FROM sr_message WHERE user_id = #{userId}
+        ORDER BY create_time DESC, message_id DESC
+        LIMIT 50
+    </select>
+
+    <select id="countUnreadMessages" resultType="int">
+        SELECT COUNT(*) FROM sr_message WHERE user_id = #{userId} AND is_read = '0'
+    </select>
+
+    <insert id="insertMessage" useGeneratedKeys="true" keyProperty="messageId">
+        INSERT INTO sr_message(user_id, title, content, msg_type, is_read)
+        VALUES(#{userId}, #{title}, #{content}, COALESCE(#{msgType}, 'system'), '0')
+    </insert>
+
+    <update id="markMessageRead">
+        UPDATE sr_message SET is_read = '1' WHERE message_id = #{messageId} AND user_id = #{userId}
+    </update>
+
+    <update id="markAllMessagesRead">
+        UPDATE sr_message SET is_read = '1' WHERE user_id = #{userId} AND is_read = '0'
+    </update>
+</mapper>
