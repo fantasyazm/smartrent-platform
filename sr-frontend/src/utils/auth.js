@@ -41,6 +41,63 @@ export function isAuthExpiredError(err) {
   return Boolean(err.isAuthExpired || err.code === 401 || err.message === AUTH_EXPIRED_MESSAGE)
 }
 
+function readHeaderValue(headers, key) {
+  if (!headers || typeof headers !== 'object') return undefined
+  if (typeof headers.get === 'function') {
+    return headers.get(key)
+  }
+  if (key in headers) {
+    return headers[key]
+  }
+  const lowerKey = key.toLowerCase()
+  for (const name of Object.keys(headers)) {
+    if (name.toLowerCase() === lowerKey) {
+      return headers[name]
+    }
+  }
+  return undefined
+}
+
+/**
+ * 判断请求是否开启静默鉴权：
+ * 1. 优先读取 Axios 顶层 config.silentAuth；
+ * 2. 兼容历史 headers.silentAuth 传入（含 AxiosHeaders 归一化后的字符串 'true'）。
+ */
+export function isSilentAuthRequest(config) {
+  if (!config || typeof config !== 'object') return false
+  if (typeof config.silentAuth === 'boolean') {
+    return config.silentAuth
+  }
+  if (config.silentAuth === 'true') {
+    return true
+  }
+  const headerSilent = readHeaderValue(config.headers, 'silentAuth')
+  return headerSilent === true || headerSilent === 'true'
+}
+
+/**
+ * 规范化静默鉴权配置并剥离 headers.silentAuth，
+ * 避免 Axios 将其作为自定义 HTTP 请求头发出而触发额外的 CORS 预检。
+ */
+export function normalizeSilentAuthConfig(config) {
+  if (!config || typeof config !== 'object') return config
+  if (isSilentAuthRequest(config)) {
+    config.silentAuth = true
+  }
+  if (config.headers && typeof config.headers === 'object') {
+    if (typeof config.headers.delete === 'function') {
+      config.headers.delete('silentAuth')
+    } else {
+      for (const name of Object.keys(config.headers)) {
+        if (name.toLowerCase() === 'silentauth') {
+          delete config.headers[name]
+        }
+      }
+    }
+  }
+  return config
+}
+
 /**
  * 构造统一的 401 未认证处理器：
  * 1. 先立即清除本地失效会话，防止并发请求或刷新继续携带旧 Token；
@@ -59,7 +116,7 @@ export function createUnauthorizedHandler({
   return function handleUnauthorized(config = {}) {
     const currentPath = typeof getCurrentPath === 'function' ? (getCurrentPath() || '') : ''
     const isSilent = Boolean(
-      (config && config.headers && config.headers.silentAuth === true) ||
+      isSilentAuthRequest(config) ||
       isWhiteListPath(currentPath) ||
       currentPath === '/'
     )

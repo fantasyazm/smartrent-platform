@@ -30,7 +30,7 @@ router.beforeEach(async (to, from) => {
         return { path: '/' }
       }
       try {
-        await userStore.getInfo({ headers: { silentAuth: true } })
+        await userStore.getInfo({ silentAuth: true })
         NProgress.done()
         return { path: '/' }
       } catch (err) {
@@ -41,7 +41,7 @@ router.beforeEach(async (to, from) => {
     if (isWhiteListPath(to.path)) {
       if (to.path.startsWith('/portal') && userStore.roles.length === 0) {
         try {
-          await userStore.getInfo({ headers: { silentAuth: true } })
+          await userStore.getInfo({ silentAuth: true })
         } catch (err) {
           // 门户公开页不阻断浏览，静默清理失效 Token，以游客身份正常展示
           userStore.clearSession()
@@ -60,11 +60,11 @@ router.beforeEach(async (to, from) => {
     if (userStore.roles.length === 0 || permissionStore.sidebarRouters.length === 0) {
       try {
         if (userStore.roles.length === 0) {
-          // 拉取 user_info 信息（显式透传 silentAuth，避免与全局 401 弹窗互斥锁踩踏）
-          await userStore.getInfo({ headers: { silentAuth: true } })
+          // 拉取 user_info 信息（显式透传顶层 silentAuth，避免与全局 401 弹窗互斥锁踩踏）
+          await userStore.getInfo({ silentAuth: true })
         }
-        // 根据 roles 权限生成可访问的路由（显式透传 silentAuth）
-        const accessRoutes = await permissionStore.generateRoutes(undefined, { headers: { silentAuth: true } })
+        // 根据 roles 权限生成可访问的路由（显式透传顶层 silentAuth）
+        const accessRoutes = await permissionStore.generateRoutes(undefined, { silentAuth: true })
         accessRoutes.forEach(route => {
           if (!isHttp(route.path)) {
             permissionStore.registerRoute(route)

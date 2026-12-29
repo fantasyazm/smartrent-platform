@@ -31,16 +31,13 @@ export function register(data) {
   })
 }
 
-// 获取用户详细信息（支持透传 silentAuth 等请求配置）
+// 获取用户详细信息（默认启用顶层 silentAuth，避免污染 HTTP 请求头）
 export function getInfo(config = {}) {
   return request({
     url: '/getInfo',
     method: 'get',
-    ...config,
-    headers: {
-      silentAuth: true,
-      ...(config.headers || {})
-    }
+    silentAuth: true,
+    ...config
   })
 }
 

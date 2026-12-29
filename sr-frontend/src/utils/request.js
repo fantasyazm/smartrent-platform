@@ -1,6 +1,6 @@
 import axios from 'axios'
 import { ElNotification , ElMessageBox, ElMessage, ElLoading } from 'element-plus'
-import { getToken, createUnauthorizedHandler } from '@/utils/auth'
+import { getToken, createUnauthorizedHandler, normalizeSilentAuthConfig } from '@/utils/auth'
 import errorCode from '@/utils/errorCode'
 import { tansParams, blobValidate } from '@/utils/ruoyi'
 import cache from '@/plugins/cache'
@@ -22,6 +22,8 @@ const service = axios.create({
 
 // request拦截器
 service.interceptors.request.use(config => {
+  // 统一将 silentAuth 归一到顶层配置并剥离请求头，避免外发自定义头触发 CORS 预检
+  normalizeSilentAuthConfig(config)
   // 是否需要设置 token
   const isToken = (config.headers || {}).isToken === false
   // 是否需要防止数据重复提交

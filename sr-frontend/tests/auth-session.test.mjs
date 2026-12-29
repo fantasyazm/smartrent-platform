@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import axios, { AxiosHeaders } from 'axios'
 
 // 轻量浏览器 Cookie 模拟环境（js-cookie 依赖 document.cookie）
 function createMockDocument() {
@@ -46,6 +47,8 @@ const {
   sanitizeRedirectPath,
   createAuthExpiredError,
   isAuthExpiredError,
+  isSilentAuthRequest,
+  normalizeSilentAuthConfig,
   createUnauthorizedHandler,
   getToken,
   setToken,
@@ -118,7 +121,9 @@ test('公开页、首页与 silentAuth 收到 401 时立即清理会话且保持
     { path: '/portal/house/8', config: {} },
     { path: '/login', config: {} },
     { path: '/', config: {} },
-    { path: '/rental/house', config: { headers: { silentAuth: true } } }
+    { path: '/rental/house', config: { silentAuth: true } },
+    { path: '/rental/house', config: { headers: { silentAuth: true } } },
+    { path: '/rental/house', config: { headers: { silentAuth: 'true' } } }
   ]) {
     mockDocument._clear()
     setToken('stale-token')
@@ -256,6 +261,171 @@ test('confirmRelogin 同步抛错或 onRedirect 异常时自动释放互斥锁�
   assert.equal(isRelogin.show, false, 'onRedirect 异常时必须兜底释放 isRelogin.show')
 })
 
+test('isSilentAuthRequest 兼容顶层 silentAuth 与真实 AxiosHeaders 归一化字符串，normalizeSilentAuthConfig 剥离自定义请求头', () => {
+  const axiosHeaders = new AxiosHeaders({ silentAuth: true, 'X-Custom': '1' })
+  // 验证真实 axios 1.x 会将布尔值归一化为字符串 'true'
+  assert.equal(axiosHeaders.get('silentAuth'), 'true')
+  assert.equal(typeof axiosHeaders.get('silentAuth'), 'string')
+
+  assert.equal(isSilentAuthRequest({ silentAuth: true }), true)
+  assert.equal(isSilentAuthRequest({ silentAuth: false }), false)
+  assert.equal(isSilentAuthRequest({ silentAuth: false, headers: axiosHeaders }), false)
+  assert.equal(isSilentAuthRequest({ headers: axiosHeaders }), true)
+  assert.equal(isSilentAuthRequest({ headers: AxiosHeaders.from({ silentAuth: 'true' }) }), true)
+  assert.equal(isSilentAuthRequest({ headers: { silentAuth: true } }), true)
+  assert.equal(isSilentAuthRequest({ headers: { silentAuth: 'true' } }), true)
+  assert.equal(isSilentAuthRequest({ headers: { silentAuth: false } }), false)
+  assert.equal(isSilentAuthRequest({}), false)
+  assert.equal(isSilentAuthRequest(null), false)
+
+  const normalized = normalizeSilentAuthConfig({ headers: axiosHeaders })
+  assert.equal(normalized.silentAuth, true)
+  assert.equal(normalized.headers.has('silentAuth'), false)
+  assert.equal(normalized.headers.get('silentAuth'), undefined)
+  assert.equal(normalized.headers.get('X-Custom'), '1')
+})
+
+test('真实 axios + AxiosHeaders 回归：受保护页残留过期 Token 时 silentAuth 不误弹确认框且不外发请求头，常规业务接口正常弹一次确认框', async () => {
+  mockDocument._clear()
+  setToken('expired-admin-token')
+  const isRelogin = { show: false }
+  let confirmCalls = 0
+  let clearCalls = 0
+  let rejectDialog
+  const dispatchedHeaders = []
+
+  const handleUnauthorized = createUnauthorizedHandler({
+    isRelogin,
+    clearSession: () => {
+      clearCalls += 1
+      removeToken()
+    },
+    getCurrentPath: () => '/rental/house',
+    confirmRelogin: () => {
+      confirmCalls += 1
+      return new Promise((_, reject) => {
+        rejectDialog = reject
+      })
+    },
+    onRedirect: () => {}
+  })
+
+  const client = axios.create({
+    adapter: async (config) => {
+      const headerJson = typeof config.headers?.toJSON === 'function'
+        ? config.headers.toJSON()
+        : { ...(config.headers || {}) }
+      dispatchedHeaders.push({
+        url: config.url,
+        hasSilentAuthHeader: typeof config.headers?.has === 'function'
+          ? config.headers.has('silentAuth')
+          : Object.keys(headerJson).some(k => k.toLowerCase() === 'silentauth'),
+        headerKeys: Object.keys(headerJson).map(k => k.toLowerCase())
+      })
+      if (config.url === '/getRouters-http401') {
+        const err = new axios.AxiosError('Request failed with status code 401', 'ERR_BAD_REQUEST', config, null, {
+          status: 401,
+          statusText: 'Unauthorized',
+          headers: {},
+          config,
+          data: { code: 401, msg: '认证失败' }
+        })
+        throw err
+      }
+      return {
+        status: 200,
+        statusText: 'OK',
+        headers: {},
+        config,
+        request: {},
+        data: { code: 401, msg: '认证失败，无法访问系统资源' }
+      }
+    }
+  })
+
+  client.interceptors.request.use(config => normalizeSilentAuthConfig(config))
+  client.interceptors.response.use(
+    res => {
+      if (res.data && res.data.code === 401) {
+        return handleUnauthorized(res.config)
+      }
+      return res.data
+    },
+    error => {
+      if (error && error.response && error.response.status === 401) {
+        return handleUnauthorized(error.config)
+      }
+      return Promise.reject(error)
+    }
+  )
+
+  // 1. 顶层 silentAuth: true（getInfo / getRouters 新写法）
+  await assert.rejects(() => client.get('/getInfo', { silentAuth: true }), isAuthExpiredError)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(confirmCalls, 0, '顶层 silentAuth: true 收到 401 时不得弹出确认框')
+  assert.equal(isRelogin.show, false)
+  assert.equal(getToken(), '')
+
+  // 2. 兼容历史 headers.silentAuth: true（经 AxiosHeaders 归一化为字符串 'true'）
+  setToken('expired-admin-token-2')
+  await assert.rejects(() => client.get('/getRouters', { headers: { silentAuth: true } }), isAuthExpiredError)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(confirmCalls, 0, '兼容 headers.silentAuth: true 经 AxiosHeaders 转换后仍不得误弹确认框')
+  assert.equal(isRelogin.show, false)
+  assert.equal(getToken(), '')
+
+  // 3. HTTP 401 + 真实 AxiosHeaders 实例传入
+  setToken('expired-admin-token-3')
+  await assert.rejects(
+    () => client.get('/getRouters-http401', { headers: new AxiosHeaders({ silentAuth: true }) }),
+    isAuthExpiredError
+  )
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(confirmCalls, 0, 'HTTP 401 下 AxiosHeaders.silentAuth 仍应静默放行')
+  assert.equal(isRelogin.show, false)
+
+  // 验证所有 silentAuth 请求发出时均未携带 silentAuth HTTP 请求头（避免 CORS 预检）
+  assert.equal(dispatchedHeaders.length, 3)
+  for (const item of dispatchedHeaders) {
+    assert.equal(item.hasSilentAuthHeader, false, `${item.url} 不应将 silentAuth 作为 HTTP 请求头发出`)
+    assert.equal(item.headerKeys.includes('silentauth'), false)
+  }
+
+  // 4. 兜底验证：即使未经过 request 拦截器剥离，res.config.headers 为真实 AxiosHeaders('true') 也能静默放行
+  const rawClient = axios.create({
+    adapter: async (config) => ({
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+      request: {},
+      data: { code: 401, msg: '认证失败' }
+    })
+  })
+  rawClient.interceptors.response.use(res => {
+    assert.equal(res.config.headers.get('silentAuth'), 'true')
+    return handleUnauthorized(res.config)
+  })
+  await assert.rejects(() => rawClient.get('/getInfo-raw', { headers: { silentAuth: true } }), isAuthExpiredError)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(confirmCalls, 0, '即使未剥离 header，auth.js 自身判定亦应兼容 AxiosHeaders 字符串 true')
+  assert.equal(isRelogin.show, false)
+
+  // 5. 常规业务接口（未开启 silentAuth）收到 401 仍正常弹出一次确认框
+  setToken('expired-business-token')
+  await assert.rejects(() => client.get('/rental/house/list'), isAuthExpiredError)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(confirmCalls, 1, '受保护页常规业务接口 401 应正常弹出一次重新登录确认框')
+  assert.equal(isRelogin.show, true)
+  assert.equal(getToken(), '')
+  assert.ok(clearCalls >= 5)
+
+  // 取消确认框后互斥锁释放
+  rejectDialog(new Error('cancel'))
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(isRelogin.show, false)
+})
+
 test('前端核心路由守卫、请求拦截、清会话与门户页面接线完整性检查', () => {
   const requestSrc = fs.readFileSync(path.join(srcDir, 'utils/request.js'), 'utf8')
   const permissionSrc = fs.readFileSync(path.join(srcDir, 'permission.js'), 'utf8')
@@ -266,22 +436,31 @@ test('前端核心路由守卫、请求拦截、清会话与门户页面接线�
   const detailSrc = fs.readFileSync(path.join(srcDir, 'views/portal/houseDetail.vue'), 'utf8')
   const myCenterSrc = fs.readFileSync(path.join(srcDir, 'views/portal/myCenter.vue'), 'utf8')
 
+  assert.ok(requestSrc.includes('normalizeSilentAuthConfig(config)'))
   assert.ok(requestSrc.includes('handleUnauthorized(res.config)'))
   assert.ok(requestSrc.includes('error.response.status === 401'))
   assert.ok(requestSrc.includes('error.response.status === 503'))
   assert.ok(requestSrc.includes('return Promise.reject(error)'))
   assert.ok(!requestSrc.includes('Admin-Token'))
 
-  // permission.js 必须彻底解耦 isRelogin.show，改用 silentAuth 透传
+  // permission.js 必须彻底解耦 isRelogin.show，改用顶层 silentAuth 透传且不塞进 headers
   assert.ok(!permissionSrc.includes('isRelogin'), 'permission.js 不得读写全局 401 弹窗锁 isRelogin')
   assert.ok(permissionSrc.includes('silentAuth: true'))
+  assert.ok(!permissionSrc.includes('headers: { silentAuth'), 'permission.js 应使用顶层 silentAuth 而非 headers.silentAuth')
   assert.ok(permissionSrc.includes('encodeURIComponent'))
   assert.ok(permissionSrc.includes('isWhiteListPath'))
   assert.ok(permissionSrc.includes('isAuthExpiredError'))
 
-  // getInfo / getRouters 默认透传 silentAuth
+  // getInfo / getRouters 及对应 store 默认透传顶层 silentAuth，避免外发自定义请求头
+  const headerSilentPattern = /headers\s*:\s*\{[^}]*silentAuth/
   assert.ok(loginApiSrc.includes('silentAuth: true'))
+  assert.ok(!headerSilentPattern.test(loginApiSrc), 'login.js 不应将 silentAuth 放入 headers')
   assert.ok(menuApiSrc.includes('silentAuth: true'))
+  assert.ok(!headerSilentPattern.test(menuApiSrc), 'menu.js 不应将 silentAuth 放入 headers')
+  assert.ok(userStoreSrc.includes('silentAuth: true'))
+  assert.ok(!headerSilentPattern.test(userStoreSrc), 'user store 不应将 silentAuth 放入 headers')
+  assert.ok(permStoreSrc.includes('silentAuth: true'))
+  assert.ok(!headerSilentPattern.test(permStoreSrc), 'permission store 不应将 silentAuth 放入 headers')
 
   // clearSession 必须同步清理动态路由、标签页与锁屏态
   assert.ok(permStoreSrc.includes('resetRoutes'))
