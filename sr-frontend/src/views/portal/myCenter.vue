@@ -172,6 +172,7 @@ import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import useUserStore from '@/store/modules/user'
 import useTagsViewStore from '@/store/modules/tagsView'
+import { isAuthExpiredError } from '@/utils/auth'
 import PortalHeader from './components/PortalHeader.vue'
 import {
   getMyBookings, cancelMyBooking, getMyFavorites, getMyContracts,
@@ -212,16 +213,22 @@ const loadAll = async () => {
     clearLocalData()
     return
   }
-  const [b, f, c, bl, o, m] = await Promise.all([
-    getMyBookings(), getMyFavorites(), getMyContracts(), getMyBills(), getMyOrders(), getMyMessages()
-  ])
-  bookings.value = b.data || []
-  favorites.value = f.data || []
-  contracts.value = c.data || []
-  bills.value = bl.data || []
-  orders.value = o.data || []
-  messages.value = m.data?.list || []
-  unread.value = m.data?.unread || 0
+  try {
+    const [b, f, c, bl, o, m] = await Promise.all([
+      getMyBookings(), getMyFavorites(), getMyContracts(), getMyBills(), getMyOrders(), getMyMessages()
+    ])
+    bookings.value = b.data || []
+    favorites.value = f.data || []
+    contracts.value = c.data || []
+    bills.value = bl.data || []
+    orders.value = o.data || []
+    messages.value = m.data?.list || []
+    unread.value = m.data?.unread || 0
+  } catch (err) {
+    if (isAuthExpiredError(err)) {
+      clearLocalData()
+    }
+  }
 }
 
 const doLogout = async () => {

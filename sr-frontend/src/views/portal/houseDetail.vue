@@ -101,6 +101,7 @@ import { ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getPublicHouse, getMyFavorites, submitMyBooking, toggleFavorite } from '@/api/rental'
+import { isAuthExpiredError } from '@/utils/auth'
 import useUserStore from '@/store/modules/user'
 import PortalHeader from './components/PortalHeader.vue'
 
@@ -168,6 +169,12 @@ const handleFavorite = async () => {
     const res = await toggleFavorite(house.value.houseId)
     favorited.value = Boolean(res.data?.favorited)
     ElMessage.success(favorited.value ? '已加入收藏' : '已取消收藏')
+  } catch (err) {
+    if (isAuthExpiredError(err)) {
+      favorited.value = false
+      ElMessage.warning('登录状态已过期，请重新登录后操作')
+      router.push({ path: '/login', query: { redirect: route.fullPath } })
+    }
   } finally {
     favLoading.value = false
   }
@@ -189,6 +196,11 @@ const handleBook = async () => {
     })
     ElMessage.success('预约提交成功！已为您锁定该时段，请等待房东审核。')
     router.push('/portal/my')
+  } catch (err) {
+    if (isAuthExpiredError(err)) {
+      ElMessage.warning('登录状态已过期，请重新登录后再预约')
+      router.push({ path: '/login', query: { redirect: route.fullPath } })
+    }
   } finally {
     submitting.value = false
   }

@@ -3,6 +3,7 @@ package com.smartrent.framework.web.exception;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.BindException;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
@@ -88,6 +89,17 @@ public class GlobalExceptionHandler
         }
         log.error("请求参数类型不匹配'{}',发生系统异常.", requestURI, e);
         return AjaxResult.error(String.format("请求参数类型不匹配，参数[%s]要求类型为：'%s'，但输入值为：'%s'", e.getName(), e.getRequiredType().getName(), value));
+    }
+
+    /**
+     * Redis 连接异常
+     */
+    @ExceptionHandler(RedisConnectionFailureException.class)
+    public AjaxResult handleRedisConnectionFailureException(RedisConnectionFailureException e, HttpServletRequest request)
+    {
+        String requestURI = request.getRequestURI();
+        log.error("请求地址'{}',Redis 连接异常: {}", requestURI, e.getMessage(), e);
+        return AjaxResult.error(HttpStatus.ERROR, "缓存服务暂不可用，请稍后重试或联系管理员检查 Redis 服务");
     }
 
     /**

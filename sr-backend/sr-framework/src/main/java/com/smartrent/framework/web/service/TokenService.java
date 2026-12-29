@@ -24,6 +24,7 @@ import com.smartrent.common.utils.ip.AddressUtils;
 import com.smartrent.common.utils.ip.IpUtils;
 import com.smartrent.common.utils.uuid.IdUtils;
 import io.jsonwebtoken.Claims;
+import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import jakarta.servlet.http.HttpServletRequest;
@@ -75,9 +76,18 @@ public class TokenService
                 Claims claims = parseToken(token);
                 // 解析对应的权限以及用户信息
                 String uuid = (String) claims.get(Constants.LOGIN_USER_KEY);
+                if (StringUtils.isEmpty(uuid))
+                {
+                    return null;
+                }
                 String userKey = getTokenKey(uuid);
                 LoginUser user = redisCache.getCacheObject(userKey);
                 return user;
+            }
+            catch (JwtException | IllegalArgumentException e)
+            {
+                // 客户端携带过期、篡改或签名不匹配的旧令牌时按匿名请求放行，避免污染后端 ERROR 日志
+                log.warn("解析请求令牌失败，已按匿名请求处理: {}", e.getMessage());
             }
             catch (Exception e)
             {
