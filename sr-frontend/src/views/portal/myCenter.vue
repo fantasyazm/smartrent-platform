@@ -193,6 +193,7 @@ const orders = ref([])
 const messages = ref([])
 const unread = ref(0)
 const orderDialog = ref(false)
+const actionLoading = ref(false)
 const orderForm = ref({ serviceType: '家电维修', urgency: '常规', houseId: undefined, expectTime: '', description: '' })
 
 const bookingText = (s) => ({ '0': '待审批', '1': '已确认', '2': '已完成', '3': '已驳回', '4': '已取消' }[s] || s)
@@ -247,30 +248,70 @@ const doLogout = async () => {
   ElMessage.success('已退出登录')
 }
 
+const handleWriteAuthError = (err) => {
+  if (isAuthExpiredError(err)) {
+    clearLocalData()
+    ElMessage.warning('登录状态已过期，请重新登录后操作')
+    router.push({ path: '/login', query: { redirect: '/portal/my' } })
+  }
+}
+
 const doCancel = async (id) => {
-  await cancelMyBooking(id)
-  ElMessage.success('已取消预约并释放时段锁')
-  loadAll()
+  if (actionLoading.value) return
+  actionLoading.value = true
+  try {
+    await cancelMyBooking(id)
+    ElMessage.success('已取消预约并释放时段锁')
+    await loadAll()
+  } catch (err) {
+    handleWriteAuthError(err)
+  } finally {
+    actionLoading.value = false
+  }
 }
 
 const doPay = async (id) => {
-  await payMyBill(id, '微信支付（模拟）')
-  ElMessage.success('账单模拟缴费成功')
-  loadAll()
+  if (actionLoading.value) return
+  actionLoading.value = true
+  try {
+    await payMyBill(id, '微信支付（模拟）')
+    ElMessage.success('账单模拟缴费成功')
+    await loadAll()
+  } catch (err) {
+    handleWriteAuthError(err)
+  } finally {
+    actionLoading.value = false
+  }
 }
 
 const doSubmitOrder = async () => {
+  if (actionLoading.value) return
   if (!orderForm.value.description.trim()) return ElMessage.warning('请填写问题描述')
-  await submitMyOrder(orderForm.value)
-  ElMessage.success('工单提交成功')
-  orderDialog.value = false
-  orderForm.value = { serviceType: '家电维修', urgency: '常规', houseId: undefined, expectTime: '', description: '' }
-  loadAll()
+  actionLoading.value = true
+  try {
+    await submitMyOrder(orderForm.value)
+    ElMessage.success('工单提交成功')
+    orderDialog.value = false
+    orderForm.value = { serviceType: '家电维修', urgency: '常规', houseId: undefined, expectTime: '', description: '' }
+    await loadAll()
+  } catch (err) {
+    handleWriteAuthError(err)
+  } finally {
+    actionLoading.value = false
+  }
 }
 
 const doReadAll = async () => {
-  await markAllMessagesRead()
-  loadAll()
+  if (actionLoading.value) return
+  actionLoading.value = true
+  try {
+    await markAllMessagesRead()
+    await loadAll()
+  } catch (err) {
+    handleWriteAuthError(err)
+  } finally {
+    actionLoading.value = false
+  }
 }
 
 watch(

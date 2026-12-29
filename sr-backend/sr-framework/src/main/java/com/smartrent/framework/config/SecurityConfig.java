@@ -106,6 +106,8 @@ public class SecurityConfig
                     // 静态资源，可匿名访问
                     .requestMatchers(HttpMethod.GET, "/", "/*.html", "/**.html", "/**.css", "/**.js", "/profile/**").permitAll()
                     .requestMatchers("/swagger-ui.html", "/v3/api-docs/**", "/swagger-ui/**", "/druid/**").permitAll()
+                    // 容器与运维轻量健康检查（仅返回 UP/DOWN，依赖故障返 HTTP 503）
+                    .requestMatchers(HttpMethod.GET, "/health").permitAll()
                     // 门户公开只读接口（房源浏览、小区列表、热门房源、看板公开概览）
                     .requestMatchers(HttpMethod.GET, "/portal/public/**").permitAll()
                     // 除上面外的所有请求全部需要鉴权认证

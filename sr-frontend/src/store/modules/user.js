@@ -5,6 +5,8 @@ import { login, logout, getInfo } from '@/api/login'
 import { getToken, setToken, removeToken } from '@/utils/auth'
 import { isHttp, isEmpty } from "@/utils/validate"
 import useLockStore from '@/store/modules/lock'
+import usePermissionStore from '@/store/modules/permission'
+import useTagsViewStore from '@/store/modules/tagsView'
 import defAva from '@/assets/images/profile.jpg'
 
 const useUserStore = defineStore(
@@ -37,10 +39,10 @@ const useUserStore = defineStore(
           })
         })
       },
-      // 获取用户信息
-      getInfo() {
+      // 获取用户信息（显式透传 silentAuth，路由守卫统一处理失效态）
+      getInfo(options = {}) {
         return new Promise((resolve, reject) => {
-          getInfo().then(res => {
+          getInfo({ headers: { silentAuth: true, ...(options.headers || {}) } }).then(res => {
             const user = res.user
             let avatar = user.avatar || ""
             if (!isHttp(avatar)) {
@@ -75,7 +77,7 @@ const useUserStore = defineStore(
           })
         })
       },
-      // 清理本地登录态（不触发后端接口，适用于门户公开页 token 失效时静默清理）
+      // 清理本地登录态（同步清理动态权限路由、标签页与锁屏态，防止同 SPA 会话切换账号残留旧路由）
       clearSession() {
         this.token = ''
         this.id = ''
@@ -85,6 +87,21 @@ const useUserStore = defineStore(
         this.roles = []
         this.permissions = []
         removeToken()
+        try {
+          usePermissionStore().resetRoutes()
+        } catch {
+          // ignore if store not initialized
+        }
+        try {
+          useTagsViewStore().delAllViews()
+        } catch {
+          // ignore if store not initialized
+        }
+        try {
+          useLockStore().unlockScreen()
+        } catch {
+          // ignore if store not initialized
+        }
       },
       // 退出系统
       logOut() {

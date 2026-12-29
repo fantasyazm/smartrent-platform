@@ -94,6 +94,10 @@ CREATE TABLE IF NOT EXISTS sr_booking (
     update_time     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_sr_booking_house_slot ON sr_booking(house_id, visit_date, time_slot);
+-- 数据库层活跃预约时段部分唯一索引兜底：防止 Redis 锁过期或重启后并发双写同一时段
+CREATE UNIQUE INDEX IF NOT EXISTS uk_sr_booking_active_slot
+    ON sr_booking(house_id, visit_date, time_slot)
+    WHERE status IN ('0', '1');
 COMMENT ON TABLE sr_booking IS '看房预约单表';
 
 -- 6. 审批流转记录表（房源上架 / 看房预约）

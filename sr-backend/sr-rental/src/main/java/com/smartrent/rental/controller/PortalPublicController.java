@@ -51,6 +51,9 @@ public class PortalPublicController
         return AjaxResult.success(h);
     }
 
+    /**
+     * 公开首页概览：仅返回聚合统计与缓存命中标记，不执行全库 SCAN 且不向匿名访客暴露具体 Redis 键名或预约锁信息
+     */
     @GetMapping("/summary")
     public AjaxResult summary()
     {
@@ -58,8 +61,7 @@ public class PortalPublicController
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("overview", stats.get("overview"));
         res.put("fromCache", stats.get("fromCache"));
-        res.put("redisDatabase", 1);
-        res.put("redisKeys", redisService.getRedisSummary().get("activeKeys"));
+        res.put("redisDatabase", redisService.getRedisDatabase());
         return AjaxResult.success(res);
     }
 }

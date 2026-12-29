@@ -16,9 +16,32 @@ const usePermissionStore = defineStore(
       addRoutes: [],
       defaultRoutes: [],
       topbarRouters: [],
-      sidebarRouters: []
+      sidebarRouters: [],
+      removeRouteFns: []
     }),
     actions: {
+      registerRoute(route) {
+        const removeFn = router.addRoute(route)
+        if (typeof removeFn === 'function') {
+          this.removeRouteFns.push(removeFn)
+        }
+        return removeFn
+      },
+      resetRoutes() {
+        while (this.removeRouteFns.length > 0) {
+          const removeFn = this.removeRouteFns.pop()
+          try {
+            removeFn()
+          } catch {
+            // 忽略已被移除的路由
+          }
+        }
+        this.routes = []
+        this.addRoutes = []
+        this.defaultRoutes = []
+        this.topbarRouters = []
+        this.sidebarRouters = []
+      },
       setRoutes(routes) {
         this.addRoutes = routes
         this.routes = constantRoutes.concat(routes)
@@ -32,10 +55,10 @@ const usePermissionStore = defineStore(
       setSidebarRouters(routes) {
         this.sidebarRouters = routes
       },
-      generateRoutes(roles) {
+      generateRoutes(roles, options = {}) {
         return new Promise((resolve, reject) => {
-          // 向后端请求路由数据
-          getRouters().then(res => {
+          // 向后端请求路由数据（显式透传 silentAuth，避免与全局 401 弹窗冲突）
+          getRouters({ headers: { silentAuth: true, ...(options.headers || {}) } }).then(res => {
             const sdata = JSON.parse(JSON.stringify(res.data))
             const rdata = JSON.parse(JSON.stringify(res.data))
             const defaultData = JSON.parse(JSON.stringify(res.data))
@@ -43,7 +66,8 @@ const usePermissionStore = defineStore(
             const rewriteRoutes = filterAsyncRouter(rdata, false, true)
             const defaultRoutes = filterAsyncRouter(defaultData)
             const asyncRoutes = filterDynamicRoutes(dynamicRoutes)
-            asyncRoutes.forEach(route => { router.addRoute(route) })
+            this.resetRoutes()
+            asyncRoutes.forEach(route => { this.registerRoute(route) })
             this.setRoutes(rewriteRoutes)
             this.setSidebarRouters(constantRoutes.concat(sidebarRoutes))
             this.setDefaultRoutes(sidebarRoutes)
