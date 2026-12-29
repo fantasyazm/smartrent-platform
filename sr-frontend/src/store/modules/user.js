@@ -39,10 +39,10 @@ const useUserStore = defineStore(
           })
         })
       },
-      // 获取用户信息（显式透传 silentAuth，路由守卫统一处理失效态）
+      // 获取用户信息（显式透传顶层 silentAuth，路由守卫统一处理失效态）
       getInfo(options = {}) {
         return new Promise((resolve, reject) => {
-          getInfo({ headers: { silentAuth: true, ...(options.headers || {}) } }).then(res => {
+          getInfo({ silentAuth: true, ...options }).then(res => {
             const user = res.user
             let avatar = user.avatar || ""
             if (!isHttp(avatar)) {

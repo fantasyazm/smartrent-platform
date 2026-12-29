@@ -57,8 +57,8 @@ const usePermissionStore = defineStore(
       },
       generateRoutes(roles, options = {}) {
         return new Promise((resolve, reject) => {
-          // 向后端请求路由数据（显式透传 silentAuth，避免与全局 401 弹窗冲突）
-          getRouters({ headers: { silentAuth: true, ...(options.headers || {}) } }).then(res => {
+          // 向后端请求路由数据（显式透传顶层 silentAuth，避免与全局 401 弹窗冲突）
+          getRouters({ silentAuth: true, ...options }).then(res => {
             const sdata = JSON.parse(JSON.stringify(res.data))
             const rdata = JSON.parse(JSON.stringify(res.data))
             const defaultData = JSON.parse(JSON.stringify(res.data))
