@@ -4,9 +4,14 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
 import jakarta.servlet.Filter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -305,5 +310,48 @@ class SrRbacAndAiIsolationIntegrationTest
                 .andReturn().getResponse().getContentAsString();
         assertTrue(aiDocs.contains("/ai/chat"), "ai 分组应包含 AI 对话接口");
         assertTrue(aiDocs.contains("/ai/history"), "ai 分组应包含 AI 历史接口");
+    }
+
+    @Test
+    @DisplayName("携带失效/签名不匹配/畸形 Authorization 头访问 permitAll 公开接口不返回 401，受保护接口正常返回 401")
+    void shouldAllowPublicEndpointsWithInvalidOrStaleAuthorizationHeader() throws Exception
+    {
+        // 1. 畸形 JWT
+        String malformedHeader = "Bearer not-a-valid-jwt";
+
+        // 2. 其他项目不同密钥签发的 HS512 JWT（模拟同主机 Cookie 串号）
+        byte[] foreignKeyBytes = MessageDigest.getInstance("SHA-512")
+                .digest("other_project_signing_secret_for_isolation_test".getBytes(StandardCharsets.UTF_8));
+        String foreignJwt = Jwts.builder()
+                .claims(Map.of("login_user_key", UUID.randomUUID().toString()))
+                .signWith(Keys.hmacShaKeyFor(foreignKeyBytes), Jwts.SIG.HS512)
+                .compact();
+        String foreignHeader = "Bearer " + foreignJwt;
+
+        // 3. 本项目签发但 Redis DB 1 中已被清除/过期的旧 JWT
+        String expiredHeader = issueBearerToken("tenant1");
+        String issuedUuid = issuedTokenUuids.remove(issuedTokenUuids.size() - 1);
+        tokenService.delLoginUser(issuedUuid);
+
+        for (String invalidAuth : List.of(malformedHeader, foreignHeader, expiredHeader))
+        {
+            // permitAll 公开接口必须正常放行返回 200
+            mockMvc.perform(get("/portal/public/houses/hot").header("Authorization", invalidAuth))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+
+            mockMvc.perform(get("/portal/public/summary").header("Authorization", invalidAuth))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+
+            mockMvc.perform(get("/captchaImage").header("Authorization", invalidAuth))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(200));
+
+            // 受保护接口 /getInfo 仍严格返回业务 401（而非 500）
+            mockMvc.perform(get("/getInfo").header("Authorization", invalidAuth))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.code").value(401));
+        }
     }
 }

@@ -65,6 +65,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:-smartrent-dev-only-change-in-prod-32bytes}
       SMARTRENT_KNOWLEDGE_DIR: /app/docs/knowledge
       SMARTRENT_UPLOAD_PATH: /app/upload
+      LOG_PATH: ${LOG_PATH:-/app/logs}
       AI_BASE_URL: ${AI_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
       AI_API_KEY: ${AI_API_KEY:-sk-placeholder}
       AI_MODEL: ${AI_MODEL:-qwen3.8-flash}
@@ -75,6 +76,13 @@ services:
     volumes:
       - ./docs/knowledge:/app/docs/knowledge:ro
       - smartrent_uploads:/app/upload
+      - smartrent_logs:/app/logs
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:8088/portal/public/summary || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
   frontend:
     build:
@@ -82,7 +90,8 @@ services:
       dockerfile: Dockerfile
     container_name: smartrent-frontend
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
     ports:
       - "${FRONTEND_PORT:-8098}:80"
 
@@ -90,3 +99,4 @@ volumes:
   smartrent_pg_data:
   smartrent_redis_data:
   smartrent_uploads:
+  smartrent_logs:

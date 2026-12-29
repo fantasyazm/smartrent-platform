@@ -1,6 +1,6 @@
 import axios from 'axios'
 import { ElNotification , ElMessageBox, ElMessage, ElLoading } from 'element-plus'
-import { getToken } from '@/utils/auth'
+import { getToken, createUnauthorizedHandler } from '@/utils/auth'
 import errorCode from '@/utils/errorCode'
 import { tansParams, blobValidate } from '@/utils/ruoyi'
 import cache from '@/plugins/cache'
@@ -72,6 +72,21 @@ service.interceptors.request.use(config => {
     Promise.reject(error)
 })
 
+// 统一处理 401 未认证响应：先立即清理失效本地 Token，再按当前页面类型决定静默放行或单次弹窗
+export const handleUnauthorized = createUnauthorizedHandler({
+  isRelogin,
+  clearSession: () => useUserStore().clearSession(),
+  getCurrentPath: () => (typeof window !== 'undefined' && window.location ? window.location.pathname : ''),
+  confirmRelogin: () => ElMessageBox.confirm('登录状态已过期，您可以继续留在该页面，或者重新登录', '系统提示', {
+    confirmButtonText: '重新登录',
+    cancelButtonText: '取消',
+    type: 'warning'
+  }),
+  onRedirect: (target) => {
+    location.href = target
+  }
+})
+
 // 响应拦截器
 service.interceptors.response.use(res => {
     // 未设置状态码则默认成功状态
@@ -83,18 +98,7 @@ service.interceptors.response.use(res => {
       return res.data
     }
     if (code === 401) {
-      if (!isRelogin.show) {
-        isRelogin.show = true
-        ElMessageBox.confirm('登录状态已过期，您可以继续留在该页面，或者重新登录', '系统提示', { confirmButtonText: '重新登录', cancelButtonText: '取消', type: 'warning' }).then(() => {
-          isRelogin.show = false
-          useUserStore().logOut().then(() => {
-            location.href = '/index'
-          })
-      }).catch(() => {
-        isRelogin.show = false
-      })
-    }
-      return Promise.reject('无效的会话，或者会话已过期，请重新登录。')
+      return handleUnauthorized(res.config)
     } else if (code === 500) {
       ElMessage({ message: msg, type: 'error' })
       return Promise.reject(new Error(msg))
@@ -110,6 +114,9 @@ service.interceptors.response.use(res => {
   },
   error => {
     console.log('err' + error)
+    if (error && error.response && error.response.status === 401) {
+      return handleUnauthorized(error.config)
+    }
     let { message } = error
     if (message == "Network Error") {
       message = "后端接口连接异常"

@@ -1,9 +1,81 @@
 import Cookies from 'js-cookie'
+import { isPathMatch } from './validate.js'
 
-const TokenKey = 'Admin-Token'
+// 使用项目专属 Cookie 键名，避免与同主机其他项目默认 Admin-Token 互相覆盖或串号
+export const TokenKey = 'SmartRent-Token'
+
+export const AUTH_EXPIRED_MESSAGE = '无效的会话，或者会话已过期，请重新登录。'
+
+// 允许游客直接访问的公开白名单路由（残留过期 Token 时静默清理，不弹错误红框）
+export const PUBLIC_WHITE_LIST = ['/login', '/register', '/portal', '/portal/**']
+
+export function isWhiteListPath(path = '') {
+  const normalized = String(path || '').split('?')[0] || '/'
+  return PUBLIC_WHITE_LIST.some(pattern => isPathMatch(pattern, normalized))
+}
+
+export function createAuthExpiredError() {
+  const err = new Error(AUTH_EXPIRED_MESSAGE)
+  err.code = 401
+  err.isAuthExpired = true
+  return err
+}
+
+export function isAuthExpiredError(err) {
+  if (!err) return false
+  if (typeof err === 'string') {
+    return err === AUTH_EXPIRED_MESSAGE
+  }
+  return Boolean(err.isAuthExpired || err.code === 401 || err.message === AUTH_EXPIRED_MESSAGE)
+}
+
+/**
+ * 构造统一的 401 未认证处理器：
+ * 1. 先立即清除本地失效会话，防止并发请求或刷新继续携带旧 Token；
+ * 2. 公开白名单页、首页或显式 silentAuth 请求静默放行，不弹登录过期确认框；
+ * 3. 管理后台等受保护页在并发 401 时通过 isRelogin.show 互斥标记仅弹一次确认框。
+ */
+export function createUnauthorizedHandler({
+  isRelogin,
+  clearSession,
+  confirmRelogin,
+  onRedirect,
+  getCurrentPath
+}) {
+  return function handleUnauthorized(config = {}) {
+    const currentPath = typeof getCurrentPath === 'function' ? (getCurrentPath() || '') : ''
+    const isSilent = Boolean(
+      (config && config.headers && config.headers.silentAuth === true) ||
+      isWhiteListPath(currentPath) ||
+      currentPath === '/'
+    )
+
+    // 立即清除失效的 Cookie 与本地登录态，避免刷新或并发请求继续携带旧 Token
+    clearSession()
+
+    if (isSilent || isRelogin.show) {
+      return Promise.reject(createAuthExpiredError())
+    }
+
+    isRelogin.show = true
+    Promise.resolve(confirmRelogin()).then(() => {
+      isRelogin.show = false
+      if (typeof onRedirect === 'function') {
+        onRedirect('/login')
+      }
+    }).catch(() => {
+      isRelogin.show = false
+    })
+    return Promise.reject(createAuthExpiredError())
+  }
+}
 
 export function getToken() {
-  return Cookies.get(TokenKey)
+  const token = Cookies.get(TokenKey)
+  if (!token || token === 'undefined' || token === 'null') {
+    return ''
+  }
+  return token
 }
 
 export function setToken(token) {

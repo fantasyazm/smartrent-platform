@@ -5,7 +5,11 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
+import org.springframework.data.redis.RedisConnectionFailureException;
 import org.springframework.data.redis.core.Cursor;
 import org.springframework.data.redis.core.RedisCallback;
 import org.springframework.data.redis.core.ScanOptions;
@@ -25,6 +29,8 @@ import com.smartrent.rental.domain.SrHouse;
 @Service
 public class SrRedisService
 {
+    private static final Logger log = LoggerFactory.getLogger(SrRedisService.class);
+
     public static final String KEY_HOT_HOUSES = "sr:house:hot";
     public static final String KEY_HOUSE_DETAIL_PREFIX = "sr:house:detail:";
     public static final String KEY_BOOKING_LOCK_PREFIX = "sr:booking:lock:";
@@ -57,11 +63,22 @@ public class SrRedisService
 
     public List<SrHouse> getHotHouses()
     {
-        String raw = stringRedisTemplate.opsForValue().get(KEY_HOT_HOUSES);
-        if (raw != null && !raw.isEmpty())
+        try
         {
-            cacheHits.incrementAndGet();
-            return JSON.parseArray(raw, SrHouse.class);
+            String raw = stringRedisTemplate.opsForValue().get(KEY_HOT_HOUSES);
+            if (raw != null && !raw.isEmpty())
+            {
+                cacheHits.incrementAndGet();
+                return JSON.parseArray(raw, SrHouse.class);
+            }
+        }
+        catch (RedisConnectionFailureException e)
+        {
+            log.warn("Redis 连接不可用，读取热门房源缓存降级回源 PostgreSQL: {}", e.getMessage());
+        }
+        catch (DataAccessException e)
+        {
+            log.warn("Redis 访问异常，读取热门房源缓存降级回源 PostgreSQL: {}", e.getMessage());
         }
         cacheMisses.incrementAndGet();
         return null;
@@ -69,16 +86,38 @@ public class SrRedisService
 
     public void setHotHouses(List<SrHouse> list)
     {
-        stringRedisTemplate.opsForValue().set(KEY_HOT_HOUSES, JSON.toJSONString(list), HOT_TTL);
+        try
+        {
+            stringRedisTemplate.opsForValue().set(KEY_HOT_HOUSES, JSON.toJSONString(list), HOT_TTL);
+        }
+        catch (RedisConnectionFailureException e)
+        {
+            log.warn("Redis 连接不可用，跳过热门房源缓存回填: {}", e.getMessage());
+        }
+        catch (DataAccessException e)
+        {
+            log.warn("Redis 访问异常，跳过热门房源缓存回填: {}", e.getMessage());
+        }
     }
 
     public SrHouse getHouseDetail(Long houseId)
     {
-        String raw = stringRedisTemplate.opsForValue().get(KEY_HOUSE_DETAIL_PREFIX + houseId);
-        if (raw != null && !raw.isEmpty())
+        try
         {
-            cacheHits.incrementAndGet();
-            return JSON.parseObject(raw, SrHouse.class);
+            String raw = stringRedisTemplate.opsForValue().get(KEY_HOUSE_DETAIL_PREFIX + houseId);
+            if (raw != null && !raw.isEmpty())
+            {
+                cacheHits.incrementAndGet();
+                return JSON.parseObject(raw, SrHouse.class);
+            }
+        }
+        catch (RedisConnectionFailureException e)
+        {
+            log.warn("Redis 连接不可用，读取房源详情缓存(houseId={})降级回源 PostgreSQL: {}", houseId, e.getMessage());
+        }
+        catch (DataAccessException e)
+        {
+            log.warn("Redis 访问异常，读取房源详情缓存(houseId={})降级回源 PostgreSQL: {}", houseId, e.getMessage());
         }
         cacheMisses.incrementAndGet();
         return null;
@@ -88,8 +127,19 @@ public class SrRedisService
     {
         if (house != null && house.getHouseId() != null)
         {
-            stringRedisTemplate.opsForValue().set(KEY_HOUSE_DETAIL_PREFIX + house.getHouseId(),
-                    JSON.toJSONString(house), DETAIL_TTL);
+            try
+            {
+                stringRedisTemplate.opsForValue().set(KEY_HOUSE_DETAIL_PREFIX + house.getHouseId(),
+                        JSON.toJSONString(house), DETAIL_TTL);
+            }
+            catch (RedisConnectionFailureException e)
+            {
+                log.warn("Redis 连接不可用，跳过房源详情缓存回填(houseId={}): {}", house.getHouseId(), e.getMessage());
+            }
+            catch (DataAccessException e)
+            {
+                log.warn("Redis 访问异常，跳过房源详情缓存回填(houseId={}): {}", house.getHouseId(), e.getMessage());
+            }
         }
     }
 
@@ -106,11 +156,22 @@ public class SrRedisService
     @SuppressWarnings("unchecked")
     public Map<String, Object> getDashboardStats()
     {
-        String raw = stringRedisTemplate.opsForValue().get(KEY_DASHBOARD_STATS);
-        if (raw != null && !raw.isEmpty())
+        try
         {
-            cacheHits.incrementAndGet();
-            return JSON.parseObject(raw, Map.class);
+            String raw = stringRedisTemplate.opsForValue().get(KEY_DASHBOARD_STATS);
+            if (raw != null && !raw.isEmpty())
+            {
+                cacheHits.incrementAndGet();
+                return JSON.parseObject(raw, Map.class);
+            }
+        }
+        catch (RedisConnectionFailureException e)
+        {
+            log.warn("Redis 连接不可用，读取看板统计缓存降级回源 PostgreSQL: {}", e.getMessage());
+        }
+        catch (DataAccessException e)
+        {
+            log.warn("Redis 访问异常，读取看板统计缓存降级回源 PostgreSQL: {}", e.getMessage());
         }
         cacheMisses.incrementAndGet();
         return null;
@@ -118,7 +179,18 @@ public class SrRedisService
 
     public void setDashboardStats(Map<String, Object> stats)
     {
-        stringRedisTemplate.opsForValue().set(KEY_DASHBOARD_STATS, JSON.toJSONString(stats), DASHBOARD_TTL);
+        try
+        {
+            stringRedisTemplate.opsForValue().set(KEY_DASHBOARD_STATS, JSON.toJSONString(stats), DASHBOARD_TTL);
+        }
+        catch (RedisConnectionFailureException e)
+        {
+            log.warn("Redis 连接不可用，跳过看板统计缓存回填: {}", e.getMessage());
+        }
+        catch (DataAccessException e)
+        {
+            log.warn("Redis 访问异常，跳过看板统计缓存回填: {}", e.getMessage());
+        }
     }
 
     public void evictDashboard()
@@ -195,25 +267,40 @@ public class SrRedisService
      */
     public Map<String, Object> getRedisSummary()
     {
-        Set<String> keys = scanKeys("sr:*");
         List<Map<String, Object>> keyList = new ArrayList<>();
-        if (!keys.isEmpty())
+        boolean available = true;
+        try
         {
-            List<String> sorted = new ArrayList<>(keys);
-            Collections.sort(sorted);
-            for (String k : sorted)
+            Set<String> keys = scanKeys("sr:*");
+            if (!keys.isEmpty())
             {
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("key", k);
-                item.put("ttlSeconds", stringRedisTemplate.getExpire(k, TimeUnit.SECONDS));
-                item.put("category", k.startsWith(KEY_BOOKING_LOCK_PREFIX) ? "预约防冲突锁"
-                        : k.equals(KEY_DASHBOARD_STATS) ? "看板统计缓存" : "房源缓存");
-                keyList.add(item);
+                List<String> sorted = new ArrayList<>(keys);
+                Collections.sort(sorted);
+                for (String k : sorted)
+                {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("key", k);
+                    item.put("ttlSeconds", stringRedisTemplate.getExpire(k, TimeUnit.SECONDS));
+                    item.put("category", k.startsWith(KEY_BOOKING_LOCK_PREFIX) ? "预约防冲突锁"
+                            : k.equals(KEY_DASHBOARD_STATS) ? "看板统计缓存" : "房源缓存");
+                    keyList.add(item);
+                }
             }
+        }
+        catch (RedisConnectionFailureException e)
+        {
+            available = false;
+            log.warn("Redis 连接不可用，返回降级态 Redis 摘要: {}", e.getMessage());
+        }
+        catch (DataAccessException e)
+        {
+            available = false;
+            log.warn("Redis 访问异常，返回降级态 Redis 摘要: {}", e.getMessage());
         }
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("database", 1);
         res.put("scanMode", "SCAN");
+        res.put("available", available);
         res.put("cacheHits", cacheHits.get());
         res.put("cacheMisses", cacheMisses.get());
         res.put("activeKeys", keyList);

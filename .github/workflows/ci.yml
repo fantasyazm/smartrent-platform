@@ -90,6 +90,10 @@ jobs:
         working-directory: sr-frontend
         run: npm ci
 
+      - name: Run frontend auth & session behavior tests
+        working-directory: sr-frontend
+        run: npm run test:auth
+
       - name: Build production bundle
         working-directory: sr-frontend
         run: npm run build:prod

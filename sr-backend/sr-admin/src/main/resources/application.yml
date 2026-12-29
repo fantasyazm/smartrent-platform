@@ -89,8 +89,8 @@ spring:
           max-idle: 8
           # 连接池的最大数据库连接数
           max-active: 8
-          # #连接池最大阻塞等待时间（使用负值表示没有限制）
-          max-wait: -1ms
+          # 连接池最大阻塞等待时间（超时快速失败，避免 Redis 异常时无限阻塞线程）
+          max-wait: 5000ms
   # Spring AI 配置：阿里云百炼 DashScope（OpenAI 兼容接口，支持 AI_BASE_URL / AI_MODEL 环境变量覆盖）
   ai:
     openai:
