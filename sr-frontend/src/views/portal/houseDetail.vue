@@ -135,27 +135,36 @@ const ensureLogin = () => {
   return true
 }
 
-const loadFavoriteState = async (houseId) => {
+let detailRequestSeq = 0
+
+const loadFavoriteState = async (houseId, seq = detailRequestSeq) => {
   if (!userStore.token || !houseId) {
-    favorited.value = false
+    if (seq === detailRequestSeq) {
+      favorited.value = false
+    }
     return
   }
   try {
     const res = await getMyFavorites()
+    if (seq !== detailRequestSeq) return
     const list = Array.isArray(res.data) ? res.data : []
     favorited.value = list.some(item => Number(item.houseId) === Number(houseId))
   } catch {
-    favorited.value = false
+    if (seq === detailRequestSeq) {
+      favorited.value = false
+    }
   }
 }
 
 const loadHouseDetail = async (houseId) => {
   if (!houseId) return
+  const seq = ++detailRequestSeq
   favorited.value = false
   const res = await getPublicHouse(houseId)
+  if (seq !== detailRequestSeq) return
   house.value = res.data
   activeImg.value = gallery.value[0] || ''
-  await loadFavoriteState(house.value?.houseId || houseId)
+  await loadFavoriteState(house.value?.houseId || houseId, seq)
 }
 
 const handleLoggedOut = () => {

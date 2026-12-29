@@ -3,10 +3,18 @@ package com.smartrent.rental.service;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import com.smartrent.common.constant.HttpStatus;
 import com.smartrent.common.exception.ServiceException;
 import com.smartrent.rental.domain.*;
@@ -19,6 +27,10 @@ import com.smartrent.rental.mapper.SrOpsMapper;
 @Service
 public class SrRentalService
 {
+    private static final Logger log = LoggerFactory.getLogger(SrRentalService.class);
+    private static final Pattern VISIT_DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
+    private static final Pattern TIME_SLOT_PATTERN = Pattern.compile("^\\d{2}:\\d{2}-\\d{2}:\\d{2}$");
+
     @Autowired
     private SrHouseMapper houseMapper;
 
@@ -31,9 +43,24 @@ public class SrRentalService
     // ================== 小区 ==================
     public List<SrCommunity> listCommunities(SrCommunity q) { return houseMapper.selectCommunityList(q); }
     public SrCommunity getCommunity(Long id) { return houseMapper.selectCommunityById(id); }
-    public int addCommunity(SrCommunity c) { redisService.evictDashboard(); return houseMapper.insertCommunity(c); }
-    public int updateCommunity(SrCommunity c) { redisService.evictHouse(null); return houseMapper.updateCommunity(c); }
-    public int deleteCommunity(Long id) { redisService.evictHouse(null); return houseMapper.deleteCommunityById(id); }
+    public int addCommunity(SrCommunity c)
+    {
+        int r = houseMapper.insertCommunity(c);
+        redisService.evictDashboard();
+        return r;
+    }
+    public int updateCommunity(SrCommunity c)
+    {
+        int r = houseMapper.updateCommunity(c);
+        redisService.evictHouse(null);
+        return r;
+    }
+    public int deleteCommunity(Long id)
+    {
+        int r = houseMapper.deleteCommunityById(id);
+        redisService.evictHouse(null);
+        return r;
+    }
 
     // ================== 房源 ==================
     public List<SrHouse> listHouses(SrHouse q) { return houseMapper.selectHouseList(q); }
@@ -132,29 +159,93 @@ public class SrRentalService
     public List<SrBooking> listBookings(SrBooking q) { return opsMapper.selectBookingList(q); }
     public List<SrAuditRecord> listAuditRecords(SrAuditRecord q) { return opsMapper.selectAuditList(q); }
 
+    public String buildBookingLockHolder(Long tenantId, String bookingNo)
+    {
+        if (tenantId == null || bookingNo == null || bookingNo.isBlank())
+        {
+            return "";
+        }
+        return "tenant:" + tenantId + ":" + bookingNo;
+    }
+
+    private void validateBookingSlotInput(String visitDate, String timeSlot)
+    {
+        if (visitDate == null || !VISIT_DATE_PATTERN.matcher(visitDate).matches())
+        {
+            throw new ServiceException("看房日期格式不正确，应为 YYYY-MM-DD");
+        }
+        try
+        {
+            LocalDate.parse(visitDate);
+        }
+        catch (DateTimeParseException e)
+        {
+            throw new ServiceException("看房日期无效，请重新选择");
+        }
+        if (timeSlot == null || !TIME_SLOT_PATTERN.matcher(timeSlot).matches())
+        {
+            throw new ServiceException("预约时段格式不正确，应为 HH:mm-HH:mm");
+        }
+    }
+
     @Transactional(rollbackFor = Exception.class)
     public SrBooking createBooking(SrBooking b)
     {
+        validateBookingSlotInput(b.getVisitDate(), b.getTimeSlot());
         SrHouse house = houseMapper.selectHouseById(b.getHouseId());
         if (house == null) throw new ServiceException("房源不存在");
         if (!"1".equals(house.getStatus()) && !"2".equals(house.getStatus()))
         {
             throw new ServiceException("当前房源暂不支持预约看房");
         }
-        // Redis SET NX EX 分布式锁防止并发重复占位（搭配 Lua 原子解锁）
-        String lockHolder = "tenant:" + b.getTenantId();
+        // 生成请求级唯一预约单号与锁持有者 token（含 UUID 熵），防止旧单重放误删新单有效锁
+        String bookingNo = genUniqueBookingNo();
+        String lockHolder = buildBookingLockHolder(b.getTenantId(), bookingNo);
         boolean locked = redisService.tryLockBookingSlot(b.getHouseId(), b.getVisitDate(), b.getTimeSlot(), lockHolder);
         if (!locked)
         {
             throw new ServiceException("该房源 " + b.getVisitDate() + " " + b.getTimeSlot() + " 时段已被抢约锁定，请更换时段");
         }
+
+        final AtomicBoolean lockReleased = new AtomicBoolean(false);
+        Runnable safeReleaseLock = () -> {
+            if (lockReleased.compareAndSet(false, true))
+            {
+                try
+                {
+                    redisService.releaseBookingSlot(b.getHouseId(), b.getVisitDate(), b.getTimeSlot(), lockHolder);
+                }
+                catch (Exception releaseEx)
+                {
+                    log.warn("预约失败/事务回滚后释放时段锁失败(houseId={}, date={}, slot={}): {}",
+                            b.getHouseId(), b.getVisitDate(), b.getTimeSlot(), releaseEx.getMessage());
+                }
+            }
+        };
+
+        // 事务代理层 commit 异常不会进入业务 catch 块，必须通过 afterCompletion 兜底释放时段锁
+        if (TransactionSynchronizationManager.isSynchronizationActive())
+        {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization()
+            {
+                @Override
+                public void afterCompletion(int status)
+                {
+                    if (status != TransactionSynchronization.STATUS_COMMITTED)
+                    {
+                        safeReleaseLock.run();
+                    }
+                }
+            });
+        }
+
         try
         {
             if (opsMapper.countActiveBookingSlot(b.getHouseId(), b.getVisitDate(), b.getTimeSlot()) > 0)
             {
                 throw new ServiceException("该看房时段已被预约，请更换其他时间段");
             }
-            b.setBookingNo(genNo("BK"));
+            b.setBookingNo(bookingNo);
             b.setHouseTitle(house.getTitle());
             b.setLandlordId(house.getLandlordId());
             b.setStatus("0");
@@ -167,9 +258,14 @@ public class SrRentalService
             redisService.evictDashboard();
             return b;
         }
+        catch (DataIntegrityViolationException ex)
+        {
+            safeReleaseLock.run();
+            throw new ServiceException("该看房时段已被预约，请更换其他时间段");
+        }
         catch (RuntimeException ex)
         {
-            redisService.releaseBookingSlot(b.getHouseId(), b.getVisitDate(), b.getTimeSlot(), lockHolder);
+            safeReleaseLock.run();
             throw ex;
         }
     }
@@ -195,7 +291,8 @@ public class SrRentalService
         }
         opsMapper.updateBookingStatus(bookingId, "4", "租客主动取消预约");
         addAudit("booking", bookingId, "cancel", currentUserId, username, "租客主动取消预约");
-        redisService.releaseBookingSlot(b.getHouseId(), b.getVisitDate(), b.getTimeSlot(), "tenant:" + b.getTenantId());
+        redisService.releaseBookingSlot(b.getHouseId(), b.getVisitDate(), b.getTimeSlot(),
+                buildBookingLockHolder(b.getTenantId(), b.getBookingNo()));
         pushMessage(b.getLandlordId(), "看房预约已取消",
                 "租客 " + b.getTenantName() + " 已取消「" + b.getHouseTitle() + "」于 " + b.getVisitDate() + " " + b.getTimeSlot() + " 的看房预约。",
                 "booking");
@@ -207,21 +304,52 @@ public class SrRentalService
     {
         SrBooking b = opsMapper.selectBookingById(bookingId);
         if (b == null) throw new ServiceException("预约单不存在");
+        String currentStatus = b.getStatus();
+        if (!"0".equals(currentStatus) && !"1".equals(currentStatus))
+        {
+            throw new ServiceException("当前预约状态已完结，不可重复操作");
+        }
         String newStatus;
         String title;
         switch (action)
         {
-            case "approve": newStatus = "1"; title = "看房预约已确认"; break;
-            case "complete": newStatus = "2"; title = "看房已完成"; break;
-            case "reject": newStatus = "3"; title = "看房预约已驳回"; break;
-            case "cancel": newStatus = "4"; title = "看房预约已取消"; break;
-            default: throw new ServiceException("不支持的操作：" + action);
+            case "approve":
+                if (!"0".equals(currentStatus))
+                {
+                    throw new ServiceException("仅待审批状态的预约可执行确认操作");
+                }
+                newStatus = "1";
+                title = "看房预约已确认";
+                break;
+            case "complete":
+                if (!"1".equals(currentStatus))
+                {
+                    throw new ServiceException("仅已确认状态的预约可标记完成");
+                }
+                newStatus = "2";
+                title = "看房已完成";
+                break;
+            case "reject":
+                if (!"0".equals(currentStatus))
+                {
+                    throw new ServiceException("仅待审批状态的预约可执行驳回操作");
+                }
+                newStatus = "3";
+                title = "看房预约已驳回";
+                break;
+            case "cancel":
+                newStatus = "4";
+                title = "看房预约已取消";
+                break;
+            default:
+                throw new ServiceException("不支持的操作：" + action);
         }
         opsMapper.updateBookingStatus(bookingId, newStatus, opinion);
         addAudit("booking", bookingId, action, auditorId, auditorName, opinion);
         if ("reject".equals(action) || "cancel".equals(action))
         {
-            redisService.releaseBookingSlot(b.getHouseId(), b.getVisitDate(), b.getTimeSlot(), "tenant:" + b.getTenantId());
+            redisService.releaseBookingSlot(b.getHouseId(), b.getVisitDate(), b.getTimeSlot(),
+                    buildBookingLockHolder(b.getTenantId(), b.getBookingNo()));
         }
         else if ("approve".equals(action))
         {
@@ -401,8 +529,18 @@ public class SrRentalService
         redisService.evictDashboard();
         return r;
     }
-    public int updateDevice(SrDevice d) { redisService.evictDashboard(); return opsMapper.updateDevice(d); }
-    public int deleteDevice(Long id) { redisService.evictDashboard(); return opsMapper.deleteDeviceById(id); }
+    public int updateDevice(SrDevice d)
+    {
+        int r = opsMapper.updateDevice(d);
+        redisService.evictDashboard();
+        return r;
+    }
+    public int deleteDevice(Long id)
+    {
+        int r = opsMapper.deleteDeviceById(id);
+        redisService.evictDashboard();
+        return r;
+    }
 
     public List<SrAlertRule> listAlertRules(SrAlertRule q) { return opsMapper.selectAlertRuleList(q); }
     public int addAlertRule(SrAlertRule r) { return opsMapper.insertAlertRule(r); }
@@ -507,6 +645,13 @@ public class SrRentalService
         redisService.setDashboardStats(stats);
         stats.put("fromCache", false);
         return stats;
+    }
+
+    private String genUniqueBookingNo()
+    {
+        String date = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(Locale.ROOT);
+        return "BK" + date + suffix;
     }
 
     private String genNo(String prefix)

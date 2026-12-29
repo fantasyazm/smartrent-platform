@@ -69,7 +69,7 @@ service.interceptors.request.use(config => {
   return config
 }, error => {
     console.log(error)
-    Promise.reject(error)
+    return Promise.reject(error)
 })
 
 // 统一处理 401 未认证响应：先立即清理失效本地 Token，再按当前页面类型决定静默放行或单次弹窗
@@ -99,6 +99,9 @@ service.interceptors.response.use(res => {
     }
     if (code === 401) {
       return handleUnauthorized(res.config)
+    } else if (code === 503) {
+      ElMessage({ message: msg || '服务暂不可用，请稍后重试', type: 'error' })
+      return Promise.reject(new Error(msg || '服务暂不可用，请稍后重试'))
     } else if (code === 500) {
       ElMessage({ message: msg, type: 'error' })
       return Promise.reject(new Error(msg))
@@ -117,8 +120,11 @@ service.interceptors.response.use(res => {
     if (error && error.response && error.response.status === 401) {
       return handleUnauthorized(error.config)
     }
-    let { message } = error
-    if (message == "Network Error") {
+    let message = (error && error.message) ? String(error.message) : '系统接口异常'
+    if (error && error.response && error.response.status === 503) {
+      const serverMsg = error.response.data && error.response.data.msg
+      message = serverMsg || '服务暂不可用，请稍后重试'
+    } else if (message == "Network Error") {
       message = "后端接口连接异常"
     } else if (message.includes("timeout")) {
       message = "系统接口请求超时"

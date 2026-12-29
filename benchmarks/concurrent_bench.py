@@ -5,10 +5,10 @@ SmartRent Platform 轻量跨平台并发压测与防重锁校验脚本（零第�
 
 覆盖场景：
 1. 公开汇总接口缓存命中压测（GET /portal/public/summary）：
-   统计并发下 p50 / p95 / p99 / Avg / QPS / 缓存命中率（data.fromCache）。
+   统计并发下 p50 / p95 / p99 / Avg / QPS / 缓存命中率（data.fromCache），成功与失败耗时分列统计。
 2. 并发看房抢约防重锁校验（POST /portal/user/bookings）：
-   使用 threading.Barrier 同步触发并发抢占同一房源时段，验证严格仅 1 次成功、
-   其余全部被分布式锁拦截，输出成功/拦截比、拦截率、p50 / p95 / p99 / QPS。
+   使用 threading.Barrier 同步触发并发抢占同一房源时段，严格区分“分布式锁/时段冲突拦截”与“后端故障错误”，
+   验证严格仅 1 次成功、其余全部为合法防重拦截且零故障，输出成功/拦截比、拦截率、p50 / p95 / p99 / QPS。
 3. 支持离线 --mock-self-test：
    在本地 127.0.0.1 随机空闲端口拉起临时 Mock HTTP 服务执行全流程自测，
    不依赖 PostgreSQL / Redis，不占用 8088 端口。
@@ -36,6 +36,7 @@ import json
 import math
 import os
 import platform
+import re
 import statistics
 import sys
 import threading
@@ -44,6 +45,15 @@ import urllib.parse
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Dict, List, Optional, Tuple
+
+LOCK_REJECTION_KEYWORDS = (
+    "锁定",
+    "抢约",
+    "已被预约",
+    "已预约",
+    "时段已被",
+    "并发冲突",
+)
 
 
 def percentile(sorted_vals: List[float], p: float) -> float:
@@ -59,13 +69,19 @@ def percentile(sorted_vals: List[float], p: float) -> float:
     return sorted_vals[f] + (sorted_vals[c] - sorted_vals[f]) * (k - f)
 
 
-def summarize_latencies(latencies_ms: List[float], wall_seconds: float) -> Dict[str, Any]:
+def summarize_latencies(
+    latencies_ms: List[float],
+    wall_seconds: float,
+    total_requests: Optional[int] = None,
+) -> Dict[str, Any]:
     s = sorted(latencies_ms)
-    count = len(s)
+    valid_count = len(s)
+    req_count = total_requests if total_requests is not None else valid_count
     return {
-        "requests": count,
+        "requests": req_count,
+        "valid_samples": valid_count,
         "wall_seconds": round(wall_seconds, 4),
-        "qps": round(count / wall_seconds, 2) if wall_seconds > 0 else 0.0,
+        "qps": round(valid_count / wall_seconds, 2) if wall_seconds > 0 and valid_count > 0 else 0.0,
         "min_ms": round(s[0], 3) if s else 0.0,
         "avg_ms": round(statistics.mean(s), 3) if s else 0.0,
         "p50_ms": round(percentile(s, 50), 3),
@@ -73,6 +89,18 @@ def summarize_latencies(latencies_ms: List[float], wall_seconds: float) -> Dict[
         "p99_ms": round(percentile(s, 99), 3),
         "max_ms": round(s[-1], 3) if s else 0.0,
     }
+
+
+def is_booking_lock_rejection(http_status: int, code: Any, msg: str) -> bool:
+    """
+    严格区分“合法预约锁/活跃时段防重拦截”与“后端 Redis/DB 故障错误”：
+    仅当返回 409 冲突码，或 HTTP 200 + 业务异常码(500/601)且消息命中防重锁特征文案时，才判定为锁拦截。
+    """
+    if http_status == 409 or (http_status == 200 and code == 409):
+        return True
+    if http_status == 200 and code in (500, 601) and isinstance(msg, str) and msg.strip():
+        return any(kw in msg for kw in LOCK_REJECTION_KEYWORDS)
+    return False
 
 
 def http_json_request(
@@ -139,11 +167,16 @@ def run_public_summary_benchmark(
 ) -> Dict[str, Any]:
     path = "/portal/public/summary"
 
-    # 预热触发缓存回填，避免首次冷启动统计失真
+    # 预热触发缓存回填；预热异常仅计数不中断后续压测
+    warmup_errors = 0
     for _ in range(max(0, warmup)):
-        http_json_request(base_url, "GET", path, timeout=timeout)
+        try:
+            http_json_request(base_url, "GET", path, timeout=timeout)
+        except Exception:
+            warmup_errors += 1
 
-    latencies: List[float] = []
+    success_latencies: List[float] = []
+    error_latencies: List[float] = []
     succeeded = 0
     errors = 0
     cache_hits = 0
@@ -153,20 +186,21 @@ def run_public_summary_benchmark(
 
     def worker(_: int) -> None:
         nonlocal succeeded, errors, cache_hits, cache_misses, cache_unknown
+        t0 = time.perf_counter()
         try:
             status, body, dt_ms = http_json_request(base_url, "GET", path, timeout=timeout)
-            ok = status == 200 and body.get("code") == 200
+            ok = status == 200 and isinstance(body, dict) and body.get("code") == 200
             data_obj = body.get("data") if isinstance(body, dict) else None
             from_cache = data_obj.get("fromCache") if isinstance(data_obj, dict) else None
         except Exception:
-            dt_ms = 0.0
+            dt_ms = (time.perf_counter() - t0) * 1000.0
             ok = False
             from_cache = None
 
         with lock:
-            latencies.append(dt_ms)
             if ok:
                 succeeded += 1
+                success_latencies.append(dt_ms)
                 if from_cache is True:
                     cache_hits += 1
                 elif from_cache is False:
@@ -175,13 +209,14 @@ def run_public_summary_benchmark(
                     cache_unknown += 1
             else:
                 errors += 1
+                error_latencies.append(dt_ms)
 
     t_start = time.perf_counter()
     with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
         list(pool.map(worker, range(total_requests)))
     wall = time.perf_counter() - t_start
 
-    summary = summarize_latencies(latencies, wall)
+    summary = summarize_latencies(success_latencies, wall, total_requests=total_requests)
     known_cache_total = cache_hits + cache_misses
     cache_hit_rate = round((cache_hits / known_cache_total) * 100.0, 2) if known_cache_total > 0 else None
 
@@ -189,9 +224,12 @@ def run_public_summary_benchmark(
         "endpoint": f"GET {path}",
         "concurrency": concurrency,
         "warmup": warmup,
+        "warmup_errors": warmup_errors,
         "succeeded": succeeded,
         "errors": errors,
         "error_rate_pct": round((errors / total_requests) * 100.0, 2) if total_requests > 0 else 0.0,
+        "error_latency_avg_ms": round(statistics.mean(error_latencies), 3) if error_latencies else 0.0,
+        "error_latency_max_ms": round(max(error_latencies), 3) if error_latencies else 0.0,
         "cache_hits": cache_hits,
         "cache_misses": cache_misses,
         "cache_unknown": cache_unknown,
@@ -209,10 +247,11 @@ def run_booking_lock_benchmark(
     time_slot: str,
     timeout: float,
     cleanup_booking: bool = True,
+    barrier: Optional[threading.Barrier] = None,
 ) -> Dict[str, Any]:
     path = "/portal/user/bookings"
     headers = {"Authorization": f"Bearer {token}"}
-    barrier = threading.Barrier(concurrency)
+    sync_barrier = barrier if barrier is not None else threading.Barrier(concurrency)
     results: List[Dict[str, Any]] = []
     lock = threading.Lock()
 
@@ -223,7 +262,35 @@ def run_booking_lock_benchmark(
             "timeSlot": time_slot,
             "note": f"concurrent-bench-{idx}",
         }
-        barrier.wait(timeout=max(10.0, timeout))
+        t_wait = time.perf_counter()
+        try:
+            sync_barrier.wait(timeout=max(10.0, timeout))
+        except threading.BrokenBarrierError as exc:
+            dt_ms = (time.perf_counter() - t_wait) * 1000.0
+            with lock:
+                results.append({
+                    "thread": idx,
+                    "http_status": 0,
+                    "code": -2,
+                    "msg": f"BrokenBarrierError: {exc}",
+                    "booking_id": None,
+                    "latency_ms": dt_ms,
+                })
+            return
+        except Exception as exc:
+            dt_ms = (time.perf_counter() - t_wait) * 1000.0
+            with lock:
+                results.append({
+                    "thread": idx,
+                    "http_status": 0,
+                    "code": -2,
+                    "msg": f"BarrierError: {exc}",
+                    "booking_id": None,
+                    "latency_ms": dt_ms,
+                })
+            return
+
+        t0 = time.perf_counter()
         try:
             status, body, dt_ms = http_json_request(
                 base_url, "POST", path, headers=headers, payload=payload, timeout=timeout
@@ -239,13 +306,14 @@ def run_booking_lock_benchmark(
                 "latency_ms": dt_ms,
             }
         except Exception as exc:
+            dt_ms = (time.perf_counter() - t0) * 1000.0
             entry = {
                 "thread": idx,
                 "http_status": 0,
                 "code": -1,
                 "msg": str(exc),
                 "booking_id": None,
-                "latency_ms": 0.0,
+                "latency_ms": dt_ms,
             }
         with lock:
             results.append(entry)
@@ -258,14 +326,27 @@ def run_booking_lock_benchmark(
     wall = time.perf_counter() - t_start
 
     succeeded_list = [r for r in results if r["http_status"] == 200 and r["code"] == 200]
-    blocked_list = [r for r in results if r["http_status"] == 200 and r["code"] not in (200, 401)]
     auth_errors = [r for r in results if r["http_status"] == 401 or (r["http_status"] == 200 and r["code"] == 401)]
-    other_errors = [r for r in results if r not in succeeded_list and r not in blocked_list and r not in auth_errors]
+    blocked_list = [
+        r for r in results
+        if r not in succeeded_list
+        and r not in auth_errors
+        and is_booking_lock_rejection(r["http_status"], r["code"], r["msg"])
+    ]
+    other_errors = [
+        r for r in results
+        if r not in succeeded_list and r not in blocked_list and r not in auth_errors
+    ]
 
     blocked_reasons: Dict[str, int] = {}
     for item in blocked_list:
         msg = item["msg"] or f"code={item['code']}"
         blocked_reasons[msg] = blocked_reasons.get(msg, 0) + 1
+
+    error_reasons: Dict[str, int] = {}
+    for item in auth_errors + other_errors:
+        msg = item["msg"] or f"http={item['http_status']},code={item['code']}"
+        error_reasons[msg] = error_reasons.get(msg, 0) + 1
 
     cleanup_result: Optional[Dict[str, Any]] = None
     if cleanup_booking and len(succeeded_list) == 1 and succeeded_list[0]["booking_id"] is not None:
@@ -282,8 +363,9 @@ def run_booking_lock_benchmark(
         except Exception as exc:
             cleanup_result = {"booking_id": win_id, "error": str(exc)}
 
-    latencies = [r["latency_ms"] for r in results]
-    summary = summarize_latencies(latencies, wall)
+    valid_latencies = [r["latency_ms"] for r in (succeeded_list + blocked_list)]
+    error_latencies = [r["latency_ms"] for r in (auth_errors + other_errors)]
+    summary = summarize_latencies(valid_latencies, wall, total_requests=len(results))
     succeeded_count = len(succeeded_list)
     blocked_count = len(blocked_list)
     error_count = len(auth_errors) + len(other_errors)
@@ -297,12 +379,15 @@ def run_booking_lock_benchmark(
         "blocked": blocked_count,
         "auth_errors": len(auth_errors),
         "errors": error_count,
+        "error_latency_avg_ms": round(statistics.mean(error_latencies), 3) if error_latencies else 0.0,
+        "error_latency_max_ms": round(max(error_latencies), 3) if error_latencies else 0.0,
         "success_to_block_ratio": f"{succeeded_count}:{blocked_count}",
         "block_rate_pct": block_rate_pct,
         "lock_invariant_passed": (
             succeeded_count == 1 and blocked_count == concurrency - 1 and error_count == 0
         ),
         "blocked_reasons": blocked_reasons,
+        "error_reasons": error_reasons,
         "cleanup": cleanup_result,
         **summary,
     }
@@ -350,15 +435,18 @@ def render_markdown(report: Dict[str, Any]) -> str:
 
 
 class _MockSmartRentState:
-    def __init__(self) -> None:
+    def __init__(self, fault_mode: str = "none") -> None:
         self.lock = threading.Lock()
         self.summary_warmed = False
         self.booking_slots: Dict[str, int] = {}
+        self.booking_id_to_slot: Dict[int, str] = {}
         self.next_booking_id = 100
+        self.fault_mode = fault_mode
 
 
-def start_mock_server() -> Tuple[ThreadingHTTPServer, threading.Thread, str]:
-    state = _MockSmartRentState()
+def start_mock_server(fault_mode: str = "none") -> Tuple[ThreadingHTTPServer, threading.Thread, str]:
+    state = _MockSmartRentState(fault_mode=fault_mode)
+    cancel_re = re.compile(r"^/portal/user/bookings/(\d+)/cancel$")
 
     class MockHandler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
@@ -374,6 +462,10 @@ def start_mock_server() -> Tuple[ThreadingHTTPServer, threading.Thread, str]:
 
         def do_GET(self) -> None:
             if self.path == "/portal/public/summary":
+                if state.fault_mode == "summary_503":
+                    time.sleep(0.015)
+                    self._send_json(503, {"code": 503, "msg": "服务暂不可用"})
+                    return
                 with state.lock:
                     from_cache = state.summary_warmed
                     state.summary_warmed = True
@@ -384,7 +476,6 @@ def start_mock_server() -> Tuple[ThreadingHTTPServer, threading.Thread, str]:
                         "overview": {"totalHouses": 8, "availableHouses": 5},
                         "fromCache": from_cache,
                         "redisDatabase": 1,
-                        "redisKeys": ["sr:dashboard:stats"],
                     },
                 })
                 return
@@ -407,6 +498,18 @@ def start_mock_server() -> Tuple[ThreadingHTTPServer, threading.Thread, str]:
                 slot_key = f"{body.get('houseId')}:{body.get('visitDate')}:{body.get('timeSlot')}"
                 with state.lock:
                     if slot_key in state.booking_slots:
+                        if state.fault_mode == "backend_500_after_first":
+                            self._send_json(200, {
+                                "code": 500,
+                                "msg": "缓存服务暂不可用，请稍后重试或联系管理员检查 Redis 服务",
+                            })
+                            return
+                        if state.fault_mode == "backend_503_after_first":
+                            self._send_json(503, {
+                                "code": 503,
+                                "msg": "认证缓存服务暂不可用，请稍后重试",
+                            })
+                            return
                         self._send_json(200, {
                             "code": 500,
                             "msg": f"该房源 {body.get('visitDate')} {body.get('timeSlot')} 时段已被抢约锁定，请更换时段",
@@ -415,15 +518,20 @@ def start_mock_server() -> Tuple[ThreadingHTTPServer, threading.Thread, str]:
                     state.next_booking_id += 1
                     bid = state.next_booking_id
                     state.booking_slots[slot_key] = bid
+                    state.booking_id_to_slot[bid] = slot_key
                 self._send_json(200, {"code": 200, "msg": "操作成功", "data": {"bookingId": bid}})
                 return
 
             self._send_json(404, {"code": 404, "msg": "not found"})
 
         def do_PUT(self) -> None:
-            if self.path.startswith("/portal/user/bookings/") and self.path.endswith("/cancel"):
+            m = cancel_re.match(self.path)
+            if m:
+                bid = int(m.group(1))
                 with state.lock:
-                    state.booking_slots.clear()
+                    slot_key = state.booking_id_to_slot.pop(bid, None)
+                    if slot_key is not None and state.booking_slots.get(slot_key) == bid:
+                        state.booking_slots.pop(slot_key, None)
                 self._send_json(200, {"code": 200, "msg": "预约已取消"})
                 return
             self._send_json(404, {"code": 404, "msg": "not found"})
@@ -441,8 +549,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--base-url",
-        default=os.getenv("SMARTRENT_BASE_URL", "http://127.0.0.1:8088"),
-        help="目标后端服务地址（默认 http://127.0.0.1:8088）",
+        default=os.getenv("SMARTRENT_BASE_URL", ""),
+        help="目标后端服务地址（如 http://127.0.0.1:8088；非 --mock-self-test 模式下必填）",
     )
     parser.add_argument(
         "--scenario",
@@ -494,6 +602,8 @@ def main() -> int:
             token = login_for_token(base_url, "mock-tenant", "mock-pass", args.timeout)
             mode = "mock-self-test"
         else:
+            if not args.base_url.strip():
+                parser.error("非 --mock-self-test 模式请显式通过 --base-url 或 SMARTRENT_BASE_URL 指定目标地址")
             base_url = args.base_url.rstrip("/")
             token = args.token
             mode = "live"
@@ -561,9 +671,12 @@ def main() -> int:
         if args.mock_self_test:
             pub = report.get("public_summary", {})
             blk = report.get("booking_lock", {})
-            assert pub.get("errors") == 0, f"Mock 公开汇总自测存在错误: {pub}"
-            assert pub.get("cache_hit_rate_pct") == 100.0, f"Mock 公开汇总缓存命中率异常: {pub}"
-            assert blk.get("lock_invariant_passed") is True, f"Mock 并发防重锁断言失败: {blk}"
+            if pub.get("errors") != 0:
+                raise RuntimeError(f"Mock 公开汇总自测存在错误: {pub}")
+            if pub.get("cache_hit_rate_pct") != 100.0:
+                raise RuntimeError(f"Mock 公开汇总缓存命中率异常: {pub}")
+            if blk.get("lock_invariant_passed") is not True:
+                raise RuntimeError(f"Mock 并发防重锁断言失败: {blk}")
 
         return 0
     finally:

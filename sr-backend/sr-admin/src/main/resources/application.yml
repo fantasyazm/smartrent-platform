@@ -34,7 +34,7 @@ server:
 # 日志配置
 logging:
   level:
-    com.smartrent: debug
+    com.smartrent: ${SMARTRENT_LOG_LEVEL:info}
     org.springframework: warn
 
 # 用户配置
@@ -63,11 +63,11 @@ spring:
   jackson:
     time-zone: GMT+8
     date-format: yyyy-MM-dd HH:mm:ss
-  # 服务模块
+  # 服务模块（默认关闭热部署，本地调试可通过 DEVTOOLS_ENABLED=true 开启）
   devtools:
     restart:
       # 热部署开关
-      enabled: true
+      enabled: ${DEVTOOLS_ENABLED:false}
   data:
     # redis 配置（SmartRent 业务独立使用 DB 1）
     redis:
@@ -79,18 +79,18 @@ spring:
       database: ${REDIS_DATABASE:1}
       # 密码
       password: ${REDIS_PASSWORD:}
-      # 连接超时时间
-      timeout: 10s
+      # 连接超时时间（收敛为快速失败，避免 Redis 假死时放大单接口阻塞）
+      timeout: ${REDIS_TIMEOUT:2000ms}
       lettuce:
         pool:
           # 连接池中的最小空闲连接
           min-idle: 0
           # 连接池中的最大空闲连接
-          max-idle: 8
-          # 连接池的最大数据库连接数
-          max-active: 8
-          # 连接池最大阻塞等待时间（超时快速失败，避免 Redis 异常时无限阻塞线程）
-          max-wait: 5000ms
+          max-idle: 16
+          # 连接池的最大连接数
+          max-active: 32
+          # 连接池最大阻塞等待时间（超时快速失败，避免 Redis 异常时拖垮线程）
+          max-wait: ${REDIS_POOL_MAX_WAIT:1000ms}
   # Spring AI 配置：阿里云百炼 DashScope（OpenAI 兼容接口，支持 AI_BASE_URL / AI_MODEL 环境变量覆盖）
   ai:
     openai:

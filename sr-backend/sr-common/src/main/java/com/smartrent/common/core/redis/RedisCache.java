@@ -56,6 +56,21 @@ public class RedisCache
     }
 
     /**
+     * 仅当键已存在时更新缓存对象与 TTL（避免并发场景下复活已注销会话）
+     *
+     * @param key 缓存的键值
+     * @param value 缓存的值
+     * @param timeout 时间
+     * @param timeUnit 时间颗粒度
+     * @return true=更新成功；false=键不存在未写入
+     */
+    public <T> boolean setCacheObjectIfPresent(final String key, final T value, final Integer timeout, final TimeUnit timeUnit)
+    {
+        return Boolean.TRUE.equals(
+                redisTemplate.opsForValue().setIfPresent(key, value, Duration.of(timeout, timeUnit.toChronoUnit())));
+    }
+
+    /**
      * 设置有效时间
      *
      * @param key Redis键
@@ -77,7 +92,7 @@ public class RedisCache
      */
     public boolean expire(final String key, final long timeout, final TimeUnit unit)
     {
-        return redisTemplate.expire(key, Duration.of(timeout, unit.toChronoUnit()));
+        return Boolean.TRUE.equals(redisTemplate.expire(key, Duration.of(timeout, unit.toChronoUnit())));
     }
 
     /**

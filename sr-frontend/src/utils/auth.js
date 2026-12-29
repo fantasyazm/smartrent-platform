@@ -14,6 +14,18 @@ export function isWhiteListPath(path = '') {
   return PUBLIC_WHITE_LIST.some(pattern => isPathMatch(pattern, normalized))
 }
 
+/**
+ * 校验并规范化登录回跳路径：仅允许站内单斜杠相对路径，拒绝 //evil.com 或外链协议
+ */
+export function sanitizeRedirectPath(raw, fallback = '/') {
+  if (typeof raw !== 'string') return fallback
+  const trimmed = raw.trim()
+  if (!trimmed || !trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.includes('\\')) {
+    return fallback
+  }
+  return trimmed
+}
+
 export function createAuthExpiredError() {
   const err = new Error(AUTH_EXPIRED_MESSAGE)
   err.code = 401
@@ -33,7 +45,9 @@ export function isAuthExpiredError(err) {
  * 构造统一的 401 未认证处理器：
  * 1. 先立即清除本地失效会话，防止并发请求或刷新继续携带旧 Token；
  * 2. 公开白名单页、首页或显式 silentAuth 请求静默放行，不弹登录过期确认框；
- * 3. 管理后台等受保护页在并发 401 时通过 isRelogin.show 互斥标记仅弹一次确认框。
+ * 3. 管理后台等受保护页在并发 401 时通过 isRelogin.show 互斥标记仅弹一次确认框；
+ * 4. 通过 Promise.resolve().then(...) 包裹 confirmRelogin() 防止同步抛错导致锁永久卡死；
+ * 5. 用户确认整页跳转前保持锁不释放，避免页面卸载前并发 401 二次闪烁弹窗（仅在取消或跳转异常时释放）。
  */
 export function createUnauthorizedHandler({
   isRelogin,
@@ -58,14 +72,23 @@ export function createUnauthorizedHandler({
     }
 
     isRelogin.show = true
-    Promise.resolve(confirmRelogin()).then(() => {
-      isRelogin.show = false
-      if (typeof onRedirect === 'function') {
-        onRedirect('/login')
-      }
-    }).catch(() => {
-      isRelogin.show = false
-    })
+    Promise.resolve()
+      .then(() => confirmRelogin())
+      .then(() => {
+        if (typeof onRedirect === 'function') {
+          try {
+            // 整页跳转前保持 isRelogin.show = true，避免页面卸载前并发 401 再次闪烁弹窗
+            onRedirect('/login')
+          } catch {
+            isRelogin.show = false
+          }
+        } else {
+          isRelogin.show = false
+        }
+      })
+      .catch(() => {
+        isRelogin.show = false
+      })
     return Promise.reject(createAuthExpiredError())
   }
 }
@@ -79,9 +102,9 @@ export function getToken() {
 }
 
 export function setToken(token) {
-  return Cookies.set(TokenKey, token)
+  return Cookies.set(TokenKey, token, { path: '/', sameSite: 'Lax' })
 }
 
 export function removeToken() {
-  return Cookies.remove(TokenKey)
+  return Cookies.remove(TokenKey, { path: '/' })
 }

@@ -1,11 +1,17 @@
 package com.smartrent.framework.web.exception;
 
+import java.util.List;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.RedisConnectionFailureException;
+import org.springframework.data.redis.RedisSystemException;
+import org.springframework.data.redis.connection.PoolException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.validation.BindException;
+import org.springframework.validation.FieldError;
+import org.springframework.validation.ObjectError;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingPathVariableException;
@@ -21,14 +27,24 @@ import com.smartrent.common.utils.StringUtils;
 import com.smartrent.common.utils.html.EscapeUtil;
 
 /**
- * 全局异常处理器
- * 
+ * 全局异常处理器（对外响应统一脱敏，根因明细仅记录服务端日志）
+ *
  * @author ruoyi
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler
 {
     private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+    private static final String REDIS_UNAVAILABLE_MSG = "缓存服务暂不可用，请稍后重试或联系管理员检查 Redis 服务";
+
+    private String sanitizeForLog(String raw)
+    {
+        if (raw == null)
+        {
+            return "";
+        }
+        return raw.replace("\r", "").replace("\n", "");
+    }
 
     /**
      * 权限校验异常
@@ -36,7 +52,7 @@ public class GlobalExceptionHandler
     @ExceptionHandler(AccessDeniedException.class)
     public AjaxResult handleAccessDeniedException(AccessDeniedException e, HttpServletRequest request)
     {
-        String requestURI = request.getRequestURI();
+        String requestURI = sanitizeForLog(request != null ? request.getRequestURI() : "");
         log.error("请求地址'{}',权限校验失败'{}'", requestURI, e.getMessage());
         return AjaxResult.error(HttpStatus.FORBIDDEN, "没有权限，请联系管理员授权");
     }
@@ -48,9 +64,9 @@ public class GlobalExceptionHandler
     public AjaxResult handleHttpRequestMethodNotSupported(HttpRequestMethodNotSupportedException e,
             HttpServletRequest request)
     {
-        String requestURI = request.getRequestURI();
+        String requestURI = sanitizeForLog(request != null ? request.getRequestURI() : "");
         log.error("请求地址'{}',不支持'{}'请求", requestURI, e.getMethod());
-        return AjaxResult.error(e.getMessage());
+        return AjaxResult.error(HttpStatus.BAD_METHOD, "不支持该请求方式");
     }
 
     /**
@@ -61,7 +77,8 @@ public class GlobalExceptionHandler
     {
         log.error(e.getMessage(), e);
         Integer code = e.getCode();
-        return StringUtils.isNotNull(code) ? AjaxResult.error(code, e.getMessage()) : AjaxResult.error(e.getMessage());
+        String msg = StringUtils.isNotEmpty(e.getMessage()) ? e.getMessage() : "业务处理失败";
+        return StringUtils.isNotNull(code) ? AjaxResult.error(code, msg) : AjaxResult.error(msg);
     }
 
     /**
@@ -70,9 +87,9 @@ public class GlobalExceptionHandler
     @ExceptionHandler(MissingPathVariableException.class)
     public AjaxResult handleMissingPathVariableException(MissingPathVariableException e, HttpServletRequest request)
     {
-        String requestURI = request.getRequestURI();
+        String requestURI = sanitizeForLog(request != null ? request.getRequestURI() : "");
         log.error("请求路径中缺少必需的路径变量'{}',发生系统异常.", requestURI, e);
-        return AjaxResult.error(String.format("请求路径中缺少必需的路径变量[%s]", e.getVariableName()));
+        return AjaxResult.error(HttpStatus.BAD_REQUEST, String.format("请求路径中缺少必需的路径变量[%s]", e.getVariableName()));
     }
 
     /**
@@ -81,14 +98,16 @@ public class GlobalExceptionHandler
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
     public AjaxResult handleMethodArgumentTypeMismatchException(MethodArgumentTypeMismatchException e, HttpServletRequest request)
     {
-        String requestURI = request.getRequestURI();
+        String requestURI = sanitizeForLog(request != null ? request.getRequestURI() : "");
         String value = Convert.toStr(e.getValue());
         if (StringUtils.isNotEmpty(value))
         {
             value = EscapeUtil.clean(value);
         }
-        log.error("请求参数类型不匹配'{}',发生系统异常.", requestURI, e);
-        return AjaxResult.error(String.format("请求参数类型不匹配，参数[%s]要求类型为：'%s'，但输入值为：'%s'", e.getName(), e.getRequiredType().getName(), value));
+        Class<?> requiredType = e.getRequiredType();
+        String expectedType = requiredType != null ? requiredType.getSimpleName() : "期望类型";
+        log.error("请求参数类型不匹配'{}',参数[{}],期望类型[{}],输入值[{}]", requestURI, e.getName(), expectedType, value, e);
+        return AjaxResult.error(HttpStatus.BAD_REQUEST, String.format("请求参数[%s]格式不正确", e.getName()));
     }
 
     /**
@@ -97,31 +116,42 @@ public class GlobalExceptionHandler
     @ExceptionHandler(RedisConnectionFailureException.class)
     public AjaxResult handleRedisConnectionFailureException(RedisConnectionFailureException e, HttpServletRequest request)
     {
-        String requestURI = request.getRequestURI();
+        String requestURI = sanitizeForLog(request != null ? request.getRequestURI() : "");
         log.error("请求地址'{}',Redis 连接异常: {}", requestURI, e.getMessage(), e);
-        return AjaxResult.error(HttpStatus.ERROR, "缓存服务暂不可用，请稍后重试或联系管理员检查 Redis 服务");
+        return AjaxResult.error(HttpStatus.ERROR, REDIS_UNAVAILABLE_MSG);
     }
 
     /**
-     * 拦截未知的运行时异常
+     * Redis 超时、连接池耗尽与底层系统异常
+     */
+    @ExceptionHandler({ QueryTimeoutException.class, PoolException.class, RedisSystemException.class })
+    public AjaxResult handleRedisAccessException(Exception e, HttpServletRequest request)
+    {
+        String requestURI = sanitizeForLog(request != null ? request.getRequestURI() : "");
+        log.error("请求地址'{}',Redis 访问异常({}): {}", requestURI, e.getClass().getSimpleName(), e.getMessage(), e);
+        return AjaxResult.error(HttpStatus.ERROR, REDIS_UNAVAILABLE_MSG);
+    }
+
+    /**
+     * 拦截未知的运行时异常（统一脱敏，禁止向客户端透传原始内部异常或 SQL/连接信息）
      */
     @ExceptionHandler(RuntimeException.class)
     public AjaxResult handleRuntimeException(RuntimeException e, HttpServletRequest request)
     {
-        String requestURI = request.getRequestURI();
+        String requestURI = sanitizeForLog(request != null ? request.getRequestURI() : "");
         log.error("请求地址'{}',发生未知异常.", requestURI, e);
-        return AjaxResult.error(e.getMessage());
+        return AjaxResult.error("系统处理异常，请稍后重试");
     }
 
     /**
-     * 系统异常
+     * 系统异常（统一脱敏，禁止向客户端透传原始内部异常或堆栈信息）
      */
     @ExceptionHandler(Exception.class)
     public AjaxResult handleException(Exception e, HttpServletRequest request)
     {
-        String requestURI = request.getRequestURI();
+        String requestURI = sanitizeForLog(request != null ? request.getRequestURI() : "");
         log.error("请求地址'{}',发生系统异常.", requestURI, e);
-        return AjaxResult.error(e.getMessage());
+        return AjaxResult.error("系统繁忙，请稍后重试");
     }
 
     /**
@@ -131,8 +161,11 @@ public class GlobalExceptionHandler
     public AjaxResult handleBindException(BindException e)
     {
         log.error(e.getMessage(), e);
-        String message = e.getAllErrors().get(0).getDefaultMessage();
-        return AjaxResult.error(message);
+        List<ObjectError> errors = e.getAllErrors();
+        String message = (errors != null && !errors.isEmpty() && StringUtils.isNotEmpty(errors.get(0).getDefaultMessage()))
+                ? errors.get(0).getDefaultMessage()
+                : "请求参数校验失败";
+        return AjaxResult.error(HttpStatus.BAD_REQUEST, message);
     }
 
     /**
@@ -142,8 +175,11 @@ public class GlobalExceptionHandler
     public Object handleMethodArgumentNotValidException(MethodArgumentNotValidException e)
     {
         log.error(e.getMessage(), e);
-        String message = e.getBindingResult().getFieldError().getDefaultMessage();
-        return AjaxResult.error(message);
+        FieldError fieldError = e.getBindingResult().getFieldError();
+        String message = (fieldError != null && StringUtils.isNotEmpty(fieldError.getDefaultMessage()))
+                ? fieldError.getDefaultMessage()
+                : "请求参数校验失败";
+        return AjaxResult.error(HttpStatus.BAD_REQUEST, message);
     }
 
     /**

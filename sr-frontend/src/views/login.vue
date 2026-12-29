@@ -146,6 +146,7 @@
 
 <script setup>
 import { ElMessage } from "element-plus"
+import { sanitizeRedirectPath } from '@/utils/auth'
 import { getCodeImg } from "@/api/login"
 import Cookies from "js-cookie"
 import { encrypt, decrypt } from "@/utils/jsencrypt"
@@ -222,7 +223,8 @@ function handleLogin() {
           }
           return acc
         }, {})
-        router.push({ path: redirect.value || "/", query: otherQueryParams })
+        const safeRedirect = sanitizeRedirectPath(redirect.value, "/")
+        router.push({ path: safeRedirect, query: otherQueryParams })
       }).catch(() => {
         loading.value = false
         if (captchaEnabled.value) {
