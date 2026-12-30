@@ -21,8 +21,8 @@
       <el-table-column prop="assigneeName" label="处理人" width="90" />
       <el-table-column label="状态" width="85">
         <template #default="{ row }">
-          <el-tag :type="row.status === '2' ? 'success' : row.status === '1' ? 'warning' : 'danger'">
-            {{ { '0': '待接单', '1': '处理中', '2': '已完成', '3': '已取消' }[row.status] }}
+          <el-tag :type="orderStatusTag(row.status)">
+            {{ orderStatusText(row.status) }}
           </el-tag>
         </template>
       </el-table-column>
@@ -40,6 +40,7 @@
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { listOrders, updateOrder } from '@/api/rental'
+import { orderStatusText, orderStatusTag } from '@/utils/rentalStatus'
 
 const query = ref({ status: '' })
 const list = ref([])

@@ -40,11 +40,10 @@
 import { ref, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { listBookings, auditBooking } from '@/api/rental'
+import { bookingStatusText as text, bookingStatusTag as tag } from '@/utils/rentalStatus'
 
 const query = ref({ tenantName: '', status: '' })
 const list = ref([])
-const text = (s) => ({ '0': '待审批', '1': '已确认', '2': '已完成', '3': '已驳回', '4': '已取消' }[s] || s)
-const tag = (s) => ({ '0': 'warning', '1': 'success', '2': 'info', '3': 'danger', '4': 'info' }[s] || '')
 
 const load = async () => { list.value = (await listBookings(query.value)).data || [] }
 const doAudit = async (id, action) => {

@@ -5,6 +5,7 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -26,6 +27,14 @@ import com.smartrent.rental.service.SrRentalService;
 public class SrAiTools
 {
     private static final Logger log = LoggerFactory.getLogger(SrAiTools.class);
+    private static final Pattern SECTION_SPLIT_PATTERN = Pattern.compile("(?=##\\s+)");
+    private static final Pattern TOKEN_SPLIT_PATTERN = Pattern.compile("[\\s,，。？?、]+");
+
+    private record KnowledgeSection(String formatted, String lowerContent) {}
+
+    private record KnowledgeSnapshot(String signature, List<KnowledgeSection> sections) {}
+
+    private volatile KnowledgeSnapshot cachedKnowledge;
 
     @Autowired
     private SrRentalService rentalService;
@@ -157,23 +166,46 @@ public class SrAiTools
         log.info("AI Tool searchRentalPolicyDocs: keyword={}", keyword);
         try
         {
-            Map<String, String> docs = loadKnowledgeDocs();
-            if (docs.isEmpty())
+            List<KnowledgeSection> sections = loadKnowledgeSections();
+            if (sections.isEmpty())
             {
                 return "{\"message\":\"未找到知识库文档，请检查配置路径 smartrent.knowledge-dir 或 classpath:knowledge/*.md\"}";
             }
-            String kw = keyword == null ? "" : keyword.trim().toLowerCase();
-            List<String> matched = new ArrayList<>();
-            for (Map.Entry<String, String> entry : docs.entrySet())
+            String kw = keyword == null ? "" : keyword.trim().toLowerCase(Locale.ROOT);
+            List<String> tokens = Collections.emptyList();
+            if (!kw.isEmpty())
             {
-                String[] sections = entry.getValue().split("(?=##\\s+)");
-                for (String sec : sections)
+                String[] rawTokens = TOKEN_SPLIT_PATTERN.split(kw);
+                tokens = new ArrayList<>(rawTokens.length);
+                for (String token : rawTokens)
                 {
-                    if (kw.isEmpty() || sec.toLowerCase().contains(kw)
-                            || Arrays.stream(kw.split("[\\s,，。？?、]+")).filter(s -> s.length() >= 2)
-                                    .anyMatch(s -> sec.toLowerCase().contains(s)))
+                    if (token.length() >= 2)
                     {
-                        matched.add("【" + entry.getKey() + "】\n" + sec.trim());
+                        tokens.add(token);
+                    }
+                }
+            }
+            List<String> matched = new ArrayList<>(4);
+            for (KnowledgeSection sec : sections)
+            {
+                boolean hit = kw.isEmpty() || sec.lowerContent().contains(kw);
+                if (!hit && !tokens.isEmpty())
+                {
+                    for (String token : tokens)
+                    {
+                        if (sec.lowerContent().contains(token))
+                        {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (hit)
+                {
+                    matched.add(sec.formatted());
+                    if (matched.size() == 4)
+                    {
+                        break;
                     }
                 }
             }
@@ -181,7 +213,7 @@ public class SrAiTools
             {
                 return "{\"message\":\"未匹配到包含关键词的政策段落，请换一个词重试（如：押金、退租、预约、报修、告警）\"}";
             }
-            return String.join("\n\n---\n\n", matched.subList(0, Math.min(matched.size(), 4)));
+            return String.join("\n\n---\n\n", matched);
         }
         catch (Exception e)
         {
@@ -190,12 +222,12 @@ public class SrAiTools
     }
 
     /**
-     * 按配置路径 -> 常见相对路径 -> classpath:knowledge/*.md 顺序加载知识库文档，保证跨目录与换机可运行
+     * 按配置路径 -> 常见相对路径 -> classpath:knowledge/*.md 顺序加载并预切分知识库文档，
+     * 通过文件 mtime/size 签名缓存避免每次检索重复磁盘读取、正则切分与小写化，同时支持文档热更新。
      */
-    private Map<String, String> loadKnowledgeDocs() throws Exception
+    private List<KnowledgeSection> loadKnowledgeSections() throws Exception
     {
-        Map<String, String> docs = new LinkedHashMap<>();
-        List<Path> candidates = new ArrayList<>();
+        List<Path> candidates = new ArrayList<>(6);
         if (knowledgeDir != null && !knowledgeDir.isBlank())
         {
             candidates.add(Paths.get(knowledgeDir));
@@ -210,36 +242,77 @@ public class SrAiTools
         {
             if (Files.isDirectory(dir))
             {
+                List<Path> mdFiles;
                 try (Stream<Path> paths = Files.list(dir))
                 {
-                    List<Path> mdFiles = paths.filter(p -> p.toString().endsWith(".md")).sorted().toList();
+                    mdFiles = paths.filter(p -> p.toString().endsWith(".md")).sorted().toList();
+                }
+                if (!mdFiles.isEmpty())
+                {
+                    StringBuilder sigBuilder = new StringBuilder(dir.toAbsolutePath().normalize().toString());
                     for (Path p : mdFiles)
                     {
-                        docs.put(p.getFileName().toString(), Files.readString(p, StandardCharsets.UTF_8));
+                        sigBuilder.append('|').append(p.getFileName())
+                                .append(':').append(Files.getLastModifiedTime(p).toMillis())
+                                .append(':').append(Files.size(p));
                     }
-                }
-                if (!docs.isEmpty())
-                {
-                    return docs;
+                    String signature = sigBuilder.toString();
+                    KnowledgeSnapshot snap = cachedKnowledge;
+                    if (snap != null && signature.equals(snap.signature()))
+                    {
+                        return snap.sections();
+                    }
+                    List<KnowledgeSection> parsed = new ArrayList<>();
+                    for (Path p : mdFiles)
+                    {
+                        appendDocumentSections(parsed, p.getFileName().toString(),
+                                Files.readString(p, StandardCharsets.UTF_8));
+                    }
+                    List<KnowledgeSection> immutable = List.copyOf(parsed);
+                    cachedKnowledge = new KnowledgeSnapshot(signature, immutable);
+                    return immutable;
                 }
             }
         }
 
         // classpath 兜底加载（适合打包为独立 jar 换机运行）
+        String cpSig = "classpath:knowledge/*.md";
+        KnowledgeSnapshot snap = cachedKnowledge;
+        if (snap != null && cpSig.equals(snap.signature()))
+        {
+            return snap.sections();
+        }
         PathMatchingResourcePatternResolver resolver = new PathMatchingResourcePatternResolver();
         Resource[] resources = resolver.getResources("classpath*:knowledge/*.md");
         Arrays.sort(resources, Comparator.comparing(r -> r.getFilename() == null ? "" : r.getFilename()));
+        List<KnowledgeSection> parsed = new ArrayList<>();
         for (Resource res : resources)
         {
             if (res.isReadable())
             {
                 try (InputStream in = res.getInputStream())
                 {
-                    docs.put(res.getFilename(), new String(in.readAllBytes(), StandardCharsets.UTF_8));
+                    appendDocumentSections(parsed, res.getFilename(),
+                            new String(in.readAllBytes(), StandardCharsets.UTF_8));
                 }
             }
         }
-        return docs;
+        List<KnowledgeSection> immutable = List.copyOf(parsed);
+        cachedKnowledge = new KnowledgeSnapshot(cpSig, immutable);
+        return immutable;
+    }
+
+    private static void appendDocumentSections(List<KnowledgeSection> target, String fileName, String raw)
+    {
+        String[] parts = SECTION_SPLIT_PATTERN.split(raw);
+        for (String sec : parts)
+        {
+            String trimmed = sec.trim();
+            if (!trimmed.isEmpty())
+            {
+                target.add(new KnowledgeSection("【" + fileName + "】\n" + trimmed, trimmed.toLowerCase(Locale.ROOT)));
+            }
+        }
     }
 
     private String blankToNull(String s)

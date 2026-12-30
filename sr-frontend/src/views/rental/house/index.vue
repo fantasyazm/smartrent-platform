@@ -146,6 +146,7 @@
 import { ref, nextTick, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { listHouses, addHouse, updateHouse, delHouse, listCommunities } from '@/api/rental'
+import { houseStatusText, houseStatusTag as statusTag } from '@/utils/rentalStatus'
 
 const query = ref({ keyword: '', status: '' })
 const list = ref([])
@@ -170,8 +171,7 @@ const formRules = {
   status: [{ required: true, message: '请选择房态', trigger: 'change' }]
 }
 
-const statusText = (s) => ({ '0': '待审核', '1': '空置上架', '2': '预约中', '3': '已出租', '4': '维护中' }[s] || s)
-const statusTag = (s) => ({ '0': 'info', '1': 'success', '2': 'warning', '3': '', '4': 'danger' }[s] || '')
+const statusText = (s) => houseStatusText(s, s)
 
 const load = async () => {
   const [hRes, cRes] = await Promise.all([listHouses(query.value), listCommunities({})])

@@ -85,8 +85,8 @@
               <el-table-column prop="dueDate" label="应缴日" width="110" />
               <el-table-column label="状态" width="90">
                 <template #default="{ row }">
-                  <el-tag :type="row.status === '1' ? 'success' : row.status === '2' ? 'danger' : 'warning'">
-                    {{ { '0': '待支付', '1': '已支付', '2': '已逾期', '3': '已作废' }[row.status] }}
+                  <el-tag :type="billStatusTag(row.status)">
+                    {{ billStatusText(row.status) }}
                   </el-tag>
                 </template>
               </el-table-column>
@@ -110,7 +110,7 @@
               <el-table-column prop="assigneeName" label="处理人" width="90" />
               <el-table-column label="状态" width="90">
                 <template #default="{ row }">
-                  <el-tag>{{ { '0': '待接单', '1': '处理中', '2': '已完成', '3': '已取消' }[row.status] }}</el-tag>
+                  <el-tag>{{ orderStatusText(row.status) }}</el-tag>
                 </template>
               </el-table-column>
             </el-table>
@@ -173,6 +173,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import useUserStore from '@/store/modules/user'
 import useTagsViewStore from '@/store/modules/tagsView'
 import { isAuthExpiredError } from '@/utils/auth'
+import {
+  bookingStatusText as bookingText,
+  bookingStatusTag as bookingTag,
+  billStatusText,
+  billStatusTag,
+  orderStatusText
+} from '@/utils/rentalStatus'
 import PortalHeader from './components/PortalHeader.vue'
 import {
   getMyBookings, cancelMyBooking, getMyFavorites, getMyContracts,
@@ -195,9 +202,6 @@ const unread = ref(0)
 const orderDialog = ref(false)
 const actionLoading = ref(false)
 const orderForm = ref({ serviceType: '家电维修', urgency: '常规', houseId: undefined, expectTime: '', description: '' })
-
-const bookingText = (s) => ({ '0': '待审批', '1': '已确认', '2': '已完成', '3': '已驳回', '4': '已取消' }[s] || s)
-const bookingTag = (s) => ({ '0': 'warning', '1': 'success', '2': 'info', '3': 'danger', '4': 'info' }[s] || '')
 
 const clearLocalData = () => {
   bookings.value = []

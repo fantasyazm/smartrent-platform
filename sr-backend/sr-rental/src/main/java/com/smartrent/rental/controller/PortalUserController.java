@@ -4,6 +4,7 @@ import java.util.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 import com.smartrent.common.core.domain.AjaxResult;
+import com.smartrent.common.core.domain.entity.SysUser;
 import com.smartrent.common.utils.SecurityUtils;
 import com.smartrent.rental.domain.*;
 import com.smartrent.rental.service.SrRentalService;
@@ -43,16 +44,17 @@ public class PortalUserController
     public AjaxResult submitBooking(@RequestBody SrBooking booking)
     {
         // 强制绑定当前登录租客身份，防止越权伪造 tenantId 或审批状态
-        booking.setTenantId(SecurityUtils.getUserId());
+        SysUser currentUser = SecurityUtils.getLoginUser().getUser();
+        booking.setTenantId(currentUser.getUserId());
         booking.setStatus("0");
         booking.setAuditRemark(null);
         if (booking.getTenantName() == null || booking.getTenantName().isEmpty())
         {
-            booking.setTenantName(SecurityUtils.getLoginUser().getUser().getNickName());
+            booking.setTenantName(currentUser.getNickName());
         }
         if (booking.getTenantPhone() == null || booking.getTenantPhone().isEmpty())
         {
-            booking.setTenantPhone(SecurityUtils.getLoginUser().getUser().getPhonenumber());
+            booking.setTenantPhone(currentUser.getPhonenumber());
         }
         return AjaxResult.success(rentalService.createBooking(booking));
     }
@@ -101,17 +103,18 @@ public class PortalUserController
     public AjaxResult submitOrder(@RequestBody SrServiceOrder order)
     {
         // 强制绑定当前登录租客身份，并重置管理侧字段
-        order.setTenantId(SecurityUtils.getUserId());
+        SysUser currentUser = SecurityUtils.getLoginUser().getUser();
+        order.setTenantId(currentUser.getUserId());
         order.setStatus("0");
         order.setAssigneeName(null);
         order.setHandleResult(null);
         if (order.getTenantName() == null || order.getTenantName().isEmpty())
         {
-            order.setTenantName(SecurityUtils.getLoginUser().getUser().getNickName());
+            order.setTenantName(currentUser.getNickName());
         }
         if (order.getTenantPhone() == null || order.getTenantPhone().isEmpty())
         {
-            order.setTenantPhone(SecurityUtils.getLoginUser().getUser().getPhonenumber());
+            order.setTenantPhone(currentUser.getPhonenumber());
         }
         return AjaxResult.success(rentalService.createOrder(order));
     }

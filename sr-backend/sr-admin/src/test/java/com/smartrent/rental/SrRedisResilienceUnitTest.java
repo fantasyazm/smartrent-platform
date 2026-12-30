@@ -180,6 +180,35 @@ class SrRedisResilienceUnitTest
     }
 
     @Test
+    @DisplayName("getRedisSummary 在键数超过 200 时通过 Top-K 精确返回字典序前 200 个键并标记 truncated")
+    @SuppressWarnings("unchecked")
+    void redisSummaryShouldReturnExactLexicographicalTop200WhenTruncated()
+    {
+        SrRedisService spyService = spy(srRedisService);
+        List<String> expectedAll = new ArrayList<>();
+        for (int i = 0; i < 250; i++)
+        {
+            expectedAll.add(String.format("sr:house:detail:%04d", i));
+        }
+        List<String> shuffled = new ArrayList<>(expectedAll);
+        Collections.shuffle(shuffled, new Random(12345L));
+        doReturn(new LinkedHashSet<>(shuffled)).when(spyService).scanKeys("sr:*");
+        List<Object> fakeTtls = Collections.nCopies(200, 600L);
+        when(stringRedisTemplate.executePipelined(any(RedisCallback.class))).thenReturn(fakeTtls);
+
+        Map<String, Object> summary = spyService.getRedisSummary();
+        assertEquals(true, summary.get("available"));
+        assertEquals(250, summary.get("totalScannedKeys"));
+        assertEquals(true, summary.get("truncated"));
+        List<Map<String, Object>> activeKeys = (List<Map<String, Object>>) summary.get("activeKeys");
+        assertEquals(200, activeKeys.size());
+        for (int i = 0; i < 200; i++)
+        {
+            assertEquals(expectedAll.get(i), activeKeys.get(i).get("key"));
+        }
+    }
+
+    @Test
     @DisplayName("GlobalExceptionHandler 捕获全量 Redis 异常并对未知异常严格脱敏，防止泄露 SQL 与内部堆栈")
     void globalExceptionHandlerShouldCoverRedisExceptionsAndSanitizeErrors()
     {

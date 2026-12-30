@@ -103,6 +103,79 @@ def is_booking_lock_rejection(http_status: int, code: Any, msg: str) -> bool:
     return False
 
 
+def _parse_base_url(base_url: str) -> Tuple[str, str, int, str]:
+    parsed = urllib.parse.urlsplit(base_url)
+    scheme = parsed.scheme.lower()
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if scheme == "https" else 80)
+    prefix = parsed.path.rstrip("/")
+    return scheme, host, port, prefix
+
+
+class _ReusableHttpJsonClient:
+    """线程内复用 HTTP/1.1 Keep-Alive 连接，降低高频压测中的短连接建连与 URL 重复解析开销。"""
+
+    def __init__(self, base_url: str, timeout: float = 10.0) -> None:
+        self.scheme, self.host, self.port, self.prefix = _parse_base_url(base_url)
+        self.timeout = timeout
+        self._conn_cls = http.client.HTTPSConnection if self.scheme == "https" else http.client.HTTPConnection
+        self._conn: Optional[http.client.HTTPConnection] = None
+
+    def _ensure_conn(self) -> http.client.HTTPConnection:
+        if self._conn is None:
+            self._conn = self._conn_cls(self.host, self.port, timeout=self.timeout)
+        return self._conn
+
+    def close(self) -> None:
+        if self._conn is not None:
+            try:
+                self._conn.close()
+            finally:
+                self._conn = None
+
+    def request(
+        self,
+        method: str,
+        path: str,
+        headers: Optional[Dict[str, str]] = None,
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> Tuple[int, Dict[str, Any], float]:
+        full_path = f"{self.prefix}{path}"
+        req_headers = {"Accept": "application/json", "Connection": "keep-alive"}
+        body_bytes: Optional[bytes] = None
+        if payload is not None:
+            body_bytes = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            req_headers["Content-Type"] = "application/json; charset=utf-8"
+        if headers:
+            req_headers.update(headers)
+
+        t0 = time.perf_counter()
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            conn = self._ensure_conn()
+            try:
+                conn.request(method, full_path, body=body_bytes, headers=req_headers)
+                resp = conn.getresponse()
+                raw = resp.read().decode("utf-8", errors="replace")
+                dt_ms = (time.perf_counter() - t0) * 1000.0
+                if resp.will_close:
+                    self.close()
+                try:
+                    data = json.loads(raw) if raw else {}
+                except json.JSONDecodeError:
+                    data = {"raw": raw}
+                return resp.status, data, dt_ms
+            except (http.client.RemoteDisconnected, http.client.BadStatusLine, BrokenPipeError, ConnectionResetError) as exc:
+                last_exc = exc
+                self.close()
+                if attempt == 1:
+                    raise
+            except Exception:
+                self.close()
+                raise
+        raise last_exc if last_exc is not None else RuntimeError("HTTP request failed")
+
+
 def http_json_request(
     base_url: str,
     method: str,
@@ -111,11 +184,7 @@ def http_json_request(
     payload: Optional[Dict[str, Any]] = None,
     timeout: float = 10.0,
 ) -> Tuple[int, Dict[str, Any], float]:
-    parsed = urllib.parse.urlsplit(base_url)
-    scheme = parsed.scheme.lower()
-    host = parsed.hostname or "127.0.0.1"
-    port = parsed.port or (443 if scheme == "https" else 80)
-    prefix = parsed.path.rstrip("/")
+    scheme, host, port, prefix = _parse_base_url(base_url)
     full_path = f"{prefix}{path}"
 
     req_headers = {"Accept": "application/json", "Connection": "close"}
@@ -169,11 +238,15 @@ def run_public_summary_benchmark(
 
     # 预热触发缓存回填；预热异常仅计数不中断后续压测
     warmup_errors = 0
-    for _ in range(max(0, warmup)):
-        try:
-            http_json_request(base_url, "GET", path, timeout=timeout)
-        except Exception:
-            warmup_errors += 1
+    warmup_client = _ReusableHttpJsonClient(base_url, timeout=timeout)
+    try:
+        for _ in range(max(0, warmup)):
+            try:
+                warmup_client.request("GET", path)
+            except Exception:
+                warmup_errors += 1
+    finally:
+        warmup_client.close()
 
     success_latencies: List[float] = []
     error_latencies: List[float] = []
@@ -183,12 +256,24 @@ def run_public_summary_benchmark(
     cache_misses = 0
     cache_unknown = 0
     lock = threading.Lock()
+    thread_local = threading.local()
+    clients: List[_ReusableHttpJsonClient] = []
+
+    def get_client() -> _ReusableHttpJsonClient:
+        client = getattr(thread_local, "client", None)
+        if client is None:
+            client = _ReusableHttpJsonClient(base_url, timeout=timeout)
+            thread_local.client = client
+            with lock:
+                clients.append(client)
+        return client
 
     def worker(_: int) -> None:
         nonlocal succeeded, errors, cache_hits, cache_misses, cache_unknown
+        client = get_client()
         t0 = time.perf_counter()
         try:
-            status, body, dt_ms = http_json_request(base_url, "GET", path, timeout=timeout)
+            status, body, dt_ms = client.request("GET", path)
             ok = status == 200 and isinstance(body, dict) and body.get("code") == 200
             data_obj = body.get("data") if isinstance(body, dict) else None
             from_cache = data_obj.get("fromCache") if isinstance(data_obj, dict) else None
@@ -212,8 +297,12 @@ def run_public_summary_benchmark(
                 error_latencies.append(dt_ms)
 
     t_start = time.perf_counter()
-    with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
-        list(pool.map(worker, range(total_requests)))
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+            list(pool.map(worker, range(total_requests)))
+    finally:
+        for client in clients:
+            client.close()
     wall = time.perf_counter() - t_start
 
     summary = summarize_latencies(success_latencies, wall, total_requests=total_requests)
@@ -325,28 +414,37 @@ def run_booking_lock_benchmark(
             f.result()
     wall = time.perf_counter() - t_start
 
-    succeeded_list = [r for r in results if r["http_status"] == 200 and r["code"] == 200]
-    auth_errors = [r for r in results if r["http_status"] == 401 or (r["http_status"] == 200 and r["code"] == 401)]
-    blocked_list = [
-        r for r in results
-        if r not in succeeded_list
-        and r not in auth_errors
-        and is_booking_lock_rejection(r["http_status"], r["code"], r["msg"])
-    ]
-    other_errors = [
-        r for r in results
-        if r not in succeeded_list and r not in blocked_list and r not in auth_errors
-    ]
-
+    succeeded_list: List[Dict[str, Any]] = []
+    auth_errors: List[Dict[str, Any]] = []
+    blocked_list: List[Dict[str, Any]] = []
+    other_errors: List[Dict[str, Any]] = []
     blocked_reasons: Dict[str, int] = {}
-    for item in blocked_list:
-        msg = item["msg"] or f"code={item['code']}"
-        blocked_reasons[msg] = blocked_reasons.get(msg, 0) + 1
-
     error_reasons: Dict[str, int] = {}
-    for item in auth_errors + other_errors:
-        msg = item["msg"] or f"http={item['http_status']},code={item['code']}"
-        error_reasons[msg] = error_reasons.get(msg, 0) + 1
+    valid_latencies: List[float] = []
+    error_latencies: List[float] = []
+
+    for r in results:
+        status = r["http_status"]
+        code = r["code"]
+        msg = r["msg"]
+        if status == 200 and code == 200:
+            succeeded_list.append(r)
+            valid_latencies.append(r["latency_ms"])
+        elif status == 401 or (status == 200 and code == 401):
+            auth_errors.append(r)
+            error_latencies.append(r["latency_ms"])
+            key = msg or f"http={status},code={code}"
+            error_reasons[key] = error_reasons.get(key, 0) + 1
+        elif is_booking_lock_rejection(status, code, msg):
+            blocked_list.append(r)
+            valid_latencies.append(r["latency_ms"])
+            key = msg or f"code={code}"
+            blocked_reasons[key] = blocked_reasons.get(key, 0) + 1
+        else:
+            other_errors.append(r)
+            error_latencies.append(r["latency_ms"])
+            key = msg or f"http={status},code={code}"
+            error_reasons[key] = error_reasons.get(key, 0) + 1
 
     cleanup_result: Optional[Dict[str, Any]] = None
     if cleanup_booking and len(succeeded_list) == 1 and succeeded_list[0]["booking_id"] is not None:
@@ -363,8 +461,6 @@ def run_booking_lock_benchmark(
         except Exception as exc:
             cleanup_result = {"booking_id": win_id, "error": str(exc)}
 
-    valid_latencies = [r["latency_ms"] for r in (succeeded_list + blocked_list)]
-    error_latencies = [r["latency_ms"] for r in (auth_errors + other_errors)]
     summary = summarize_latencies(valid_latencies, wall, total_requests=len(results))
     succeeded_count = len(succeeded_list)
     blocked_count = len(blocked_list)
@@ -444,11 +540,20 @@ class _MockSmartRentState:
         self.fault_mode = fault_mode
 
 
+class _HighBacklogThreadingHTTPServer(ThreadingHTTPServer):
+    request_queue_size = 128
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 def start_mock_server(fault_mode: str = "none") -> Tuple[ThreadingHTTPServer, threading.Thread, str]:
     state = _MockSmartRentState(fault_mode=fault_mode)
     cancel_re = re.compile(r"^/portal/user/bookings/(\d+)/cancel$")
 
     class MockHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        timeout = 2.0
+
         def log_message(self, format: str, *args: Any) -> None:
             return
 
@@ -536,7 +641,7 @@ def start_mock_server(fault_mode: str = "none") -> Tuple[ThreadingHTTPServer, th
                 return
             self._send_json(404, {"code": 404, "msg": "not found"})
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), MockHandler)
+    server = _HighBacklogThreadingHTTPServer(("127.0.0.1", 0), MockHandler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

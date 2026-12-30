@@ -75,7 +75,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import * as echarts from 'echarts'
+import echarts from '@/utils/echarts'
 import { ElMessage } from 'element-plus'
 import { getDashboardStats, getRedisSummary, flushBusinessCache } from '@/api/rental'
 
