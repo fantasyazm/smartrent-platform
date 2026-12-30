@@ -102,6 +102,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { getPublicHouse, getMyFavorites, submitMyBooking, toggleFavorite } from '@/api/rental'
 import { isAuthExpiredError } from '@/utils/auth'
+import { houseStatusText as statusText } from '@/utils/rentalStatus'
 import useUserStore from '@/store/modules/user'
 import PortalHeader from './components/PortalHeader.vue'
 
@@ -124,7 +125,6 @@ const gallery = computed(() => {
 })
 const tags = computed(() => (house.value?.tags ? house.value.tags.split(',') : []))
 const canBook = computed(() => house.value && ['1', '2'].includes(house.value.status))
-const statusText = (s) => ({ '0': '待审核', '1': '空置上架', '2': '预约中', '3': '已出租', '4': '维护中' }[s] || '未知')
 
 const ensureLogin = () => {
   if (!userStore.token) {

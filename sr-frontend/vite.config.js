@@ -33,7 +33,17 @@ export default defineConfig(({ mode, command }) => {
         output: {
           chunkFileNames: 'static/js/[name]-[hash].js',
           entryFileNames: 'static/js/[name]-[hash].js',
-          assetFileNames: 'static/[ext]/[name]-[hash].[ext]'
+          assetFileNames: 'static/[ext]/[name]-[hash].[ext]',
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return
+            if (id.includes('@element-plus/icons-vue')) return 'vendor-el-icons'
+            if (id.includes('element-plus')) return 'vendor-element-plus'
+            if (id.includes('echarts') || id.includes('zrender')) return 'vendor-echarts'
+            if (id.includes('quill')) return 'vendor-editor'
+            if (id.includes('vue-router') || id.includes('pinia') || id.includes('@vue/') || id.includes('/vue/')) {
+              return 'vendor-vue'
+            }
+          }
         }
       }
     },

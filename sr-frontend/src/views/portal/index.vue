@@ -133,33 +133,39 @@
       </section>
     </main>
 
-    <!-- AI 抽屉 -->
+    <!-- AI 抽屉（首次打开时按需异步加载） -->
     <el-drawer v-model="aiOpen" title="SmartRent AI 找房与政策助手" size="460px" :with-header="true">
-      <AiAssistant scene="portal" :compact="true" />
+      <AiAssistant v-if="aiLoaded" scene="portal" :compact="true" />
     </el-drawer>
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, watch, onMounted, defineAsyncComponent } from 'vue'
 import { useRouter } from 'vue-router'
 import { listHotHouses, listPublicHouses, getPublicSummary } from '@/api/rental'
+import { houseStatusText as statusText } from '@/utils/rentalStatus'
 import PortalHeader from './components/PortalHeader.vue'
-import AiAssistant from '@/views/ai-assistant/index.vue'
+
+const AiAssistant = defineAsyncComponent(() => import('@/views/ai-assistant/index.vue'))
 
 const router = useRouter()
 const aiOpen = ref(false)
+const aiLoaded = ref(false)
 const hotHouses = ref([])
 const houses = ref([])
 const summary = ref({})
 const districts = ['滨河区', '云湖新区', '城西区', '高新区']
 const query = ref({ keyword: '', district: '', rentType: '', maxPrice: undefined })
 
+watch(aiOpen, (opened) => {
+  if (opened) aiLoaded.value = true
+})
+
 const handleLoggedOut = () => {
   aiOpen.value = false
 }
 
-const statusText = (s) => ({ '0': '待审核', '1': '空置上架', '2': '预约中', '3': '已出租', '4': '维护中' }[s] || '未知')
 const splitTags = (t) => (t ? t.split(',').slice(0, 3) : [])
 const goDetail = (id) => router.push(`/portal/house/${id}`)
 const scrollToHouses = () => document.getElementById('house-list-anchor')?.scrollIntoView({ behavior: 'smooth' })
@@ -175,10 +181,9 @@ const resetQuery = () => {
 }
 
 onMounted(async () => {
-  const [hotRes, sumRes] = await Promise.all([listHotHouses(), getPublicSummary()])
+  const [hotRes, sumRes] = await Promise.all([listHotHouses(), getPublicSummary(), loadHouses()])
   hotHouses.value = hotRes.data || []
   summary.value = sumRes.data || {}
-  await loadHouses()
 })
 </script>
 

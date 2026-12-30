@@ -22,8 +22,8 @@
       <el-table-column prop="dueDate" label="应缴日" width="105" />
       <el-table-column label="状态" width="85">
         <template #default="{ row }">
-          <el-tag :type="row.status === '1' ? 'success' : row.status === '2' ? 'danger' : 'warning'">
-            {{ { '0': '待支付', '1': '已支付', '2': '已逾期', '3': '已作废' }[row.status] }}
+          <el-tag :type="billStatusTag(row.status)">
+            {{ billStatusText(row.status) }}
           </el-tag>
         </template>
       </el-table-column>
@@ -41,6 +41,7 @@
 import { ref, onMounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { listBills, payBill } from '@/api/rental'
+import { billStatusText, billStatusTag } from '@/utils/rentalStatus'
 
 const query = ref({ tenantName: '', status: '' })
 const list = ref([])

@@ -1,4 +1,4 @@
-import { createApp } from 'vue'
+import { createApp, defineAsyncComponent } from 'vue'
 
 import Cookies from 'js-cookie'
 
@@ -33,14 +33,11 @@ import { parseTime, resetForm, addDateRange, handleTree, selectDictLabel, select
 import Pagination from '@/components/Pagination'
 // 自定义表格工具组件
 import RightToolbar from '@/components/RightToolbar'
-// 富文本组件
-import Editor from "@/components/Editor"
-// 文件上传组件
-import FileUpload from "@/components/FileUpload"
-// 图片上传组件
-import ImageUpload from "@/components/ImageUpload"
-// 图片预览组件
-import ImagePreview from "@/components/ImagePreview"
+// 富文本与上传预览组件按需异步加载，避免首屏打包 Quill 与 SortableJS 运行时
+const Editor = defineAsyncComponent(() => import("@/components/Editor"))
+const FileUpload = defineAsyncComponent(() => import("@/components/FileUpload"))
+const ImageUpload = defineAsyncComponent(() => import("@/components/ImageUpload"))
+const ImagePreview = defineAsyncComponent(() => import("@/components/ImagePreview"))
 // 字典标签组件
 import DictTag from '@/components/DictTag'
 

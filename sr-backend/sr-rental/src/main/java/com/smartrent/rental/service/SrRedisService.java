@@ -4,6 +4,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -92,7 +93,7 @@ public class SrRedisService
         circuitOpenUntilEpochMs = System.currentTimeMillis() + CIRCUIT_OPEN_DURATION_MS;
     }
 
-    public List<SrHouse> getHotHouses()
+    private <T> T readCachedValue(String key, String sceneLabel, Function<String, T> parser)
     {
         if (isCircuitOpen())
         {
@@ -101,10 +102,10 @@ public class SrRedisService
         }
         try
         {
-            String raw = stringRedisTemplate.opsForValue().get(KEY_HOT_HOUSES);
+            String raw = stringRedisTemplate.opsForValue().get(key);
             if (raw != null && !raw.isEmpty())
             {
-                List<SrHouse> parsed = JSON.parseArray(raw, SrHouse.class);
+                T parsed = parser.apply(raw);
                 if (parsed != null)
                 {
                     cacheHits.incrementAndGet();
@@ -114,42 +115,57 @@ public class SrRedisService
         }
         catch (JSONException e)
         {
-            log.warn("热门房源缓存反序列化失败，降级回源 PostgreSQL: {}", e.getMessage());
+            log.warn("{}缓存反序列化失败，降级回源 PostgreSQL: {}", sceneLabel, e.getMessage());
         }
         catch (RedisConnectionFailureException e)
         {
             tripCircuitBreaker();
-            log.warn("Redis 连接不可用，读取热门房源缓存降级回源 PostgreSQL: {}", e.getMessage());
+            log.warn("Redis 连接不可用，读取{}缓存降级回源 PostgreSQL: {}", sceneLabel, e.getMessage());
         }
         catch (DataAccessException e)
         {
             tripCircuitBreaker();
-            log.warn("Redis 访问异常，读取热门房源缓存降级回源 PostgreSQL: {}", e.getMessage());
+            log.warn("Redis 访问异常，读取{}缓存降级回源 PostgreSQL: {}", sceneLabel, e.getMessage());
         }
         cacheMisses.incrementAndGet();
         return null;
     }
 
-    public void setHotHouses(List<SrHouse> list)
+    private void runCacheMutation(String actionDesc, boolean warnOnOpenCircuit, Runnable action)
     {
         if (isCircuitOpen())
         {
+            if (warnOnOpenCircuit)
+            {
+                log.warn("Redis 短时熔断生效，跳过{}", actionDesc);
+            }
             return;
         }
         try
         {
-            stringRedisTemplate.opsForValue().set(KEY_HOT_HOUSES, JSON.toJSONString(list), HOT_TTL);
+            action.run();
         }
         catch (RedisConnectionFailureException e)
         {
             tripCircuitBreaker();
-            log.warn("Redis 连接不可用，跳过热门房源缓存回填: {}", e.getMessage());
+            log.warn("Redis 连接不可用，跳过{}: {}", actionDesc, e.getMessage());
         }
         catch (DataAccessException e)
         {
             tripCircuitBreaker();
-            log.warn("Redis 访问异常，跳过热门房源缓存回填: {}", e.getMessage());
+            log.warn("Redis 访问异常，跳过{}: {}", actionDesc, e.getMessage());
         }
+    }
+
+    public List<SrHouse> getHotHouses()
+    {
+        return readCachedValue(KEY_HOT_HOUSES, "热门房源", raw -> JSON.parseArray(raw, SrHouse.class));
+    }
+
+    public void setHotHouses(List<SrHouse> list)
+    {
+        runCacheMutation("热门房源缓存回填", false,
+                () -> stringRedisTemplate.opsForValue().set(KEY_HOT_HOUSES, JSON.toJSONString(list), HOT_TTL));
     }
 
     public SrHouse getHouseDetail(Long houseId)
@@ -158,63 +174,19 @@ public class SrRedisService
         {
             return null;
         }
-        if (isCircuitOpen())
-        {
-            cacheMisses.incrementAndGet();
-            return null;
-        }
-        try
-        {
-            String raw = stringRedisTemplate.opsForValue().get(KEY_HOUSE_DETAIL_PREFIX + houseId);
-            if (raw != null && !raw.isEmpty())
-            {
-                SrHouse parsed = JSON.parseObject(raw, SrHouse.class);
-                if (parsed != null)
-                {
-                    cacheHits.incrementAndGet();
-                    return parsed;
-                }
-            }
-        }
-        catch (JSONException e)
-        {
-            log.warn("房源详情缓存(houseId={})反序列化失败，降级回源 PostgreSQL: {}", houseId, e.getMessage());
-        }
-        catch (RedisConnectionFailureException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 连接不可用，读取房源详情缓存(houseId={})降级回源 PostgreSQL: {}", houseId, e.getMessage());
-        }
-        catch (DataAccessException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 访问异常，读取房源详情缓存(houseId={})降级回源 PostgreSQL: {}", houseId, e.getMessage());
-        }
-        cacheMisses.incrementAndGet();
-        return null;
+        return readCachedValue(KEY_HOUSE_DETAIL_PREFIX + houseId,
+                "房源详情(houseId=" + houseId + ")", raw -> JSON.parseObject(raw, SrHouse.class));
     }
 
     public void setHouseDetail(SrHouse house)
     {
-        if (house == null || house.getHouseId() == null || isCircuitOpen())
+        if (house == null || house.getHouseId() == null)
         {
             return;
         }
-        try
-        {
-            stringRedisTemplate.opsForValue().set(KEY_HOUSE_DETAIL_PREFIX + house.getHouseId(),
-                    JSON.toJSONString(house), DETAIL_TTL);
-        }
-        catch (RedisConnectionFailureException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 连接不可用，跳过房源详情缓存回填(houseId={}): {}", house.getHouseId(), e.getMessage());
-        }
-        catch (DataAccessException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 访问异常，跳过房源详情缓存回填(houseId={}): {}", house.getHouseId(), e.getMessage());
-        }
+        runCacheMutation("房源详情缓存回填(houseId=" + house.getHouseId() + ")", false,
+                () -> stringRedisTemplate.opsForValue().set(
+                        KEY_HOUSE_DETAIL_PREFIX + house.getHouseId(), JSON.toJSONString(house), DETAIL_TTL));
     }
 
     /**
@@ -222,93 +194,28 @@ public class SrRedisService
      */
     public void evictHouse(Long houseId)
     {
-        if (isCircuitOpen())
-        {
-            log.warn("Redis 短时熔断生效，跳过房源缓存淘汰(houseId={})", houseId);
-            return;
-        }
-        List<String> keysToDelete = new ArrayList<>(3);
-        if (houseId != null)
-        {
-            keysToDelete.add(KEY_HOUSE_DETAIL_PREFIX + houseId);
-        }
-        keysToDelete.add(KEY_HOT_HOUSES);
-        keysToDelete.add(KEY_DASHBOARD_STATS);
-        try
-        {
+        runCacheMutation("房源缓存淘汰(houseId=" + houseId + ")以保护写事务", true, () -> {
+            List<String> keysToDelete = new ArrayList<>(3);
+            if (houseId != null)
+            {
+                keysToDelete.add(KEY_HOUSE_DETAIL_PREFIX + houseId);
+            }
+            keysToDelete.add(KEY_HOT_HOUSES);
+            keysToDelete.add(KEY_DASHBOARD_STATS);
             stringRedisTemplate.delete(keysToDelete);
-        }
-        catch (RedisConnectionFailureException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 连接不可用，跳过房源缓存淘汰(houseId={})以保护写事务: {}", houseId, e.getMessage());
-        }
-        catch (DataAccessException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 访问异常，跳过房源缓存淘汰(houseId={})以保护写事务: {}", houseId, e.getMessage());
-        }
+        });
     }
 
     @SuppressWarnings("unchecked")
     public Map<String, Object> getDashboardStats()
     {
-        if (isCircuitOpen())
-        {
-            cacheMisses.incrementAndGet();
-            return null;
-        }
-        try
-        {
-            String raw = stringRedisTemplate.opsForValue().get(KEY_DASHBOARD_STATS);
-            if (raw != null && !raw.isEmpty())
-            {
-                Map<String, Object> parsed = JSON.parseObject(raw, Map.class);
-                if (parsed != null)
-                {
-                    cacheHits.incrementAndGet();
-                    return parsed;
-                }
-            }
-        }
-        catch (JSONException e)
-        {
-            log.warn("看板统计缓存反序列化失败，降级回源 PostgreSQL: {}", e.getMessage());
-        }
-        catch (RedisConnectionFailureException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 连接不可用，读取看板统计缓存降级回源 PostgreSQL: {}", e.getMessage());
-        }
-        catch (DataAccessException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 访问异常，读取看板统计缓存降级回源 PostgreSQL: {}", e.getMessage());
-        }
-        cacheMisses.incrementAndGet();
-        return null;
+        return readCachedValue(KEY_DASHBOARD_STATS, "看板统计", raw -> JSON.parseObject(raw, Map.class));
     }
 
     public void setDashboardStats(Map<String, Object> stats)
     {
-        if (isCircuitOpen())
-        {
-            return;
-        }
-        try
-        {
-            stringRedisTemplate.opsForValue().set(KEY_DASHBOARD_STATS, JSON.toJSONString(stats), DASHBOARD_TTL);
-        }
-        catch (RedisConnectionFailureException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 连接不可用，跳过看板统计缓存回填: {}", e.getMessage());
-        }
-        catch (DataAccessException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 访问异常，跳过看板统计缓存回填: {}", e.getMessage());
-        }
+        runCacheMutation("看板统计缓存回填", false,
+                () -> stringRedisTemplate.opsForValue().set(KEY_DASHBOARD_STATS, JSON.toJSONString(stats), DASHBOARD_TTL));
     }
 
     /**
@@ -316,25 +223,14 @@ public class SrRedisService
      */
     public void evictDashboard()
     {
-        if (isCircuitOpen())
-        {
-            log.warn("Redis 短时熔断生效，跳过看板缓存淘汰");
-            return;
-        }
-        try
-        {
-            stringRedisTemplate.delete(KEY_DASHBOARD_STATS);
-        }
-        catch (RedisConnectionFailureException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 连接不可用，跳过看板缓存淘汰以保护写事务: {}", e.getMessage());
-        }
-        catch (DataAccessException e)
-        {
-            tripCircuitBreaker();
-            log.warn("Redis 访问异常，跳过看板缓存淘汰以保护写事务: {}", e.getMessage());
-        }
+        runCacheMutation("看板缓存淘汰以保护写事务", true, () -> stringRedisTemplate.delete(KEY_DASHBOARD_STATS));
+    }
+
+    private static boolean isInvalidBookingLockArgs(Long houseId, String visitDate, String timeSlot, String holder)
+    {
+        return houseId == null || visitDate == null || visitDate.isBlank()
+                || timeSlot == null || timeSlot.isBlank()
+                || holder == null || holder.isBlank();
     }
 
     public String buildBookingLockKey(Long houseId, String visitDate, String timeSlot)
@@ -347,9 +243,7 @@ public class SrRedisService
      */
     public boolean tryLockBookingSlot(Long houseId, String visitDate, String timeSlot, String holder)
     {
-        if (houseId == null || visitDate == null || visitDate.isBlank()
-                || timeSlot == null || timeSlot.isBlank()
-                || holder == null || holder.isBlank())
+        if (isInvalidBookingLockArgs(houseId, visitDate, timeSlot, holder))
         {
             return false;
         }
@@ -365,9 +259,7 @@ public class SrRedisService
      */
     public boolean releaseBookingSlot(Long houseId, String visitDate, String timeSlot, String holder)
     {
-        if (houseId == null || visitDate == null || visitDate.isBlank()
-                || timeSlot == null || timeSlot.isBlank()
-                || holder == null || holder.isBlank())
+        if (isInvalidBookingLockArgs(houseId, visitDate, timeSlot, holder))
         {
             return false;
         }
@@ -401,13 +293,40 @@ public class SrRedisService
         return keys;
     }
 
+    private static List<String> selectTopSortedKeys(Set<String> keys, int limit)
+    {
+        if (keys.size() <= limit)
+        {
+            List<String> sorted = new ArrayList<>(keys);
+            Collections.sort(sorted);
+            return sorted;
+        }
+        // 使用容量 limit 的最大堆以 O(N log K) 选出字典序最小的前 K 个键，避免全量 O(N log N) 排序
+        PriorityQueue<String> maxHeap = new PriorityQueue<>(limit + 1, Comparator.reverseOrder());
+        for (String k : keys)
+        {
+            if (maxHeap.size() < limit)
+            {
+                maxHeap.offer(k);
+            }
+            else if (k.compareTo(maxHeap.peek()) < 0)
+            {
+                maxHeap.poll();
+                maxHeap.offer(k);
+            }
+        }
+        List<String> top = new ArrayList<>(maxHeap);
+        Collections.sort(top);
+        return top;
+    }
+
     /**
      * 展示当前业务库中 sr:* 业务键、TTL 与命中统计（供已授权管理看板使用）：
-     * 使用 SCAN 游标 + Pipeline 单次批量获取 TTL，并设置展示上限消除 N+1 RTT 放大。
+     * 使用 SCAN 游标 + Top-K 选择 + Pipeline 单次批量获取 TTL，并设置展示上限消除 N+1 RTT 放大。
      */
     public Map<String, Object> getRedisSummary()
     {
-        List<Map<String, Object>> keyList = new ArrayList<>();
+        List<Map<String, Object>> keyList = Collections.emptyList();
         boolean available = true;
         int totalScannedKeys = 0;
         boolean truncated = false;
@@ -424,12 +343,8 @@ public class SrRedisService
                 totalScannedKeys = keys.size();
                 if (!keys.isEmpty())
                 {
-                    List<String> sorted = new ArrayList<>(keys);
-                    Collections.sort(sorted);
-                    truncated = totalScannedKeys >= MAX_SCAN_KEYS || sorted.size() > MAX_SUMMARY_KEYS;
-                    List<String> displayKeys = sorted.size() > MAX_SUMMARY_KEYS
-                            ? sorted.subList(0, MAX_SUMMARY_KEYS)
-                            : sorted;
+                    truncated = totalScannedKeys >= MAX_SCAN_KEYS || totalScannedKeys > MAX_SUMMARY_KEYS;
+                    List<String> displayKeys = selectTopSortedKeys(keys, MAX_SUMMARY_KEYS);
 
                     List<Object> ttlResults = stringRedisTemplate.executePipelined((RedisCallback<Object>) connection -> {
                         for (String k : displayKeys)
@@ -439,6 +354,7 @@ public class SrRedisService
                         return null;
                     });
 
+                    keyList = new ArrayList<>(displayKeys.size());
                     for (int i = 0; i < displayKeys.size(); i++)
                     {
                         String k = displayKeys.get(i);
@@ -447,7 +363,7 @@ public class SrRedisService
                         {
                             ttlSeconds = num.longValue();
                         }
-                        Map<String, Object> item = new LinkedHashMap<>();
+                        Map<String, Object> item = new LinkedHashMap<>(4);
                         item.put("key", k);
                         item.put("ttlSeconds", ttlSeconds);
                         item.put("category", k.startsWith(KEY_BOOKING_LOCK_PREFIX) ? "预约防冲突锁"
@@ -470,7 +386,7 @@ public class SrRedisService
             }
         }
 
-        Map<String, Object> res = new LinkedHashMap<>();
+        Map<String, Object> res = new LinkedHashMap<>(12);
         res.put("database", redisDatabase);
         res.put("scanMode", "SCAN");
         res.put("available", available);

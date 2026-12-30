@@ -324,18 +324,37 @@
     <!-- Dashboard Stats -->
     <select id="selectOverviewCounts" resultType="map">
         SELECT
-            (SELECT COUNT(*) FROM sr_house) AS "totalHouses",
-            (SELECT COUNT(*) FROM sr_house WHERE status = '1') AS "availableHouses",
-            (SELECT COUNT(*) FROM sr_house WHERE status = '3') AS "rentedHouses",
+            h."totalHouses",
+            h."availableHouses",
+            h."rentedHouses",
             (SELECT COUNT(*) FROM sr_community) AS "totalCommunities",
             (SELECT COUNT(*) FROM sr_booking WHERE status = '0') AS "pendingBookings",
             (SELECT COUNT(*) FROM sr_contract WHERE status = '1') AS "activeContracts",
             (SELECT COUNT(*) FROM sr_service_order WHERE status IN ('0', '1')) AS "openOrders",
-            (SELECT COUNT(*) FROM sr_device) AS "totalDevices",
-            (SELECT COUNT(*) FROM sr_device WHERE online_status = '1') AS "onlineDevices",
+            d."totalDevices",
+            d."onlineDevices",
             (SELECT COUNT(*) FROM sr_device_data WHERE is_alert = '1' AND handle_status = '1') AS "pendingAlerts",
-            (SELECT COALESCE(SUM(amount), 0) FROM sr_bill WHERE status = '1') AS "paidAmount",
-            (SELECT COALESCE(SUM(amount), 0) FROM sr_bill WHERE status IN ('0', '2')) AS "unpaidAmount"
+            b."paidAmount",
+            b."unpaidAmount"
+        FROM (
+            SELECT
+                COUNT(*) AS "totalHouses",
+                COUNT(*) FILTER (WHERE status = '1') AS "availableHouses",
+                COUNT(*) FILTER (WHERE status = '3') AS "rentedHouses"
+            FROM sr_house
+        ) h
+        CROSS JOIN (
+            SELECT
+                COUNT(*) AS "totalDevices",
+                COUNT(*) FILTER (WHERE online_status = '1') AS "onlineDevices"
+            FROM sr_device
+        ) d
+        CROSS JOIN (
+            SELECT
+                COALESCE(SUM(amount) FILTER (WHERE status = '1'), 0) AS "paidAmount",
+                COALESCE(SUM(amount) FILTER (WHERE status IN ('0', '2')), 0) AS "unpaidAmount"
+            FROM sr_bill
+        ) b
     </select>
 
     <select id="selectHouseStatusDistribution" resultType="map">

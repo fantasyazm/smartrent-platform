@@ -66,21 +66,36 @@
 
 <script setup name="Cache">
 import { getCache } from '@/api/monitor/cache'
-import * as echarts from 'echarts'
+import echarts from '@/utils/echarts'
 
 const cache = ref([])
 const commandstats = ref(null)
 const usedmemory = ref(null)
 const { proxy } = getCurrentInstance()
+let commandstatsInstance = null
+let usedmemoryInstance = null
+
+const handleResize = () => {
+  commandstatsInstance?.resize()
+  usedmemoryInstance?.resize()
+}
+
+const disposeCharts = () => {
+  commandstatsInstance?.dispose()
+  usedmemoryInstance?.dispose()
+  commandstatsInstance = null
+  usedmemoryInstance = null
+}
 
 function getList() {
   proxy.$modal.loading("正在加载缓存监控数据，请稍候！")
   getCache().then(response => {
     proxy.$modal.closeLoading()
     cache.value = response.data
+    disposeCharts()
 
-    const commandstatsIntance = echarts.init(commandstats.value, "macarons")
-    commandstatsIntance.setOption({
+    commandstatsInstance = echarts.init(commandstats.value, "macarons")
+    commandstatsInstance.setOption({
       tooltip: {
         trigger: "item",
         formatter: "{a} <br/>{b} : {c} ({d}%)"
@@ -98,7 +113,7 @@ function getList() {
         }
       ]
     })
-    const usedmemoryInstance = echarts.init(usedmemory.value, "macarons")
+    usedmemoryInstance = echarts.init(usedmemory.value, "macarons")
     usedmemoryInstance.setOption({
       tooltip: {
         formatter: "{b} <br/>{a} : " + cache.value.info.used_memory_human
@@ -121,12 +136,16 @@ function getList() {
         }
       ]
     })
-    window.addEventListener("resize", () => {
-      commandstatsIntance.resize()
-      usedmemoryInstance.resize()
-    })
   })
 }
 
-getList()
+onMounted(() => {
+  window.addEventListener("resize", handleResize)
+  getList()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener("resize", handleResize)
+  disposeCharts()
+})
 </script>

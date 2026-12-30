@@ -5,8 +5,8 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -28,8 +28,10 @@ import com.smartrent.rental.mapper.SrOpsMapper;
 public class SrRentalService
 {
     private static final Logger log = LoggerFactory.getLogger(SrRentalService.class);
-    private static final Pattern VISIT_DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
-    private static final Pattern TIME_SLOT_PATTERN = Pattern.compile("^\\d{2}:\\d{2}-\\d{2}:\\d{2}$");
+    private static final char[] HEX_UPPER = "0123456789ABCDEF".toCharArray();
+
+    private volatile LocalDate cachedDateKey;
+    private volatile String cachedBasicIsoDate;
 
     @Autowired
     private SrHouseMapper houseMapper;
@@ -168,9 +170,37 @@ public class SrRentalService
         return "tenant:" + tenantId + ":" + bookingNo;
     }
 
+    private static boolean isAsciiDigit(char ch)
+    {
+        return ch >= '0' && ch <= '9';
+    }
+
+    private static boolean isValidVisitDateFormat(String s)
+    {
+        return s != null && s.length() == 10
+                && isAsciiDigit(s.charAt(0)) && isAsciiDigit(s.charAt(1))
+                && isAsciiDigit(s.charAt(2)) && isAsciiDigit(s.charAt(3))
+                && s.charAt(4) == '-'
+                && isAsciiDigit(s.charAt(5)) && isAsciiDigit(s.charAt(6))
+                && s.charAt(7) == '-'
+                && isAsciiDigit(s.charAt(8)) && isAsciiDigit(s.charAt(9));
+    }
+
+    private static boolean isValidTimeSlotFormat(String s)
+    {
+        return s != null && s.length() == 11
+                && isAsciiDigit(s.charAt(0)) && isAsciiDigit(s.charAt(1))
+                && s.charAt(2) == ':'
+                && isAsciiDigit(s.charAt(3)) && isAsciiDigit(s.charAt(4))
+                && s.charAt(5) == '-'
+                && isAsciiDigit(s.charAt(6)) && isAsciiDigit(s.charAt(7))
+                && s.charAt(8) == ':'
+                && isAsciiDigit(s.charAt(9)) && isAsciiDigit(s.charAt(10));
+    }
+
     private void validateBookingSlotInput(String visitDate, String timeSlot)
     {
-        if (visitDate == null || !VISIT_DATE_PATTERN.matcher(visitDate).matches())
+        if (!isValidVisitDateFormat(visitDate))
         {
             throw new ServiceException("看房日期格式不正确，应为 YYYY-MM-DD");
         }
@@ -182,7 +212,7 @@ public class SrRentalService
         {
             throw new ServiceException("看房日期无效，请重新选择");
         }
-        if (timeSlot == null || !TIME_SLOT_PATTERN.matcher(timeSlot).matches())
+        if (!isValidTimeSlotFormat(timeSlot))
         {
             throw new ServiceException("预约时段格式不正确，应为 HH:mm-HH:mm");
         }
@@ -395,41 +425,35 @@ public class SrRentalService
         houseMapper.updateHouseStatus(h.getHouseId(), "3");
 
         // 自动生成押金账单与首期租金账单
-        SrBill dep = new SrBill();
-        dep.setBillNo(genNo("BL"));
-        dep.setContractId(c.getContractId());
-        dep.setHouseId(h.getHouseId());
-        dep.setHouseTitle(h.getTitle());
-        dep.setTenantId(c.getTenantId());
-        dep.setTenantName(c.getTenantName());
-        dep.setBillType("押金");
-        dep.setBillPeriod("签约押金");
-        dep.setAmount(c.getDeposit());
-        dep.setDueDate(c.getStartDate());
-        dep.setStatus("0");
-        dep.setRemark("合同 " + c.getContractNo() + " 自动生成");
-        opsMapper.insertBill(dep);
-
-        SrBill rent = new SrBill();
-        rent.setBillNo(genNo("BL"));
-        rent.setContractId(c.getContractId());
-        rent.setHouseId(h.getHouseId());
-        rent.setHouseTitle(h.getTitle());
-        rent.setTenantId(c.getTenantId());
-        rent.setTenantName(c.getTenantName());
-        rent.setBillType("租金");
-        rent.setBillPeriod(c.getStartDate().substring(0, 7) + " 首期");
-        rent.setAmount(c.getMonthlyRent());
-        rent.setDueDate(c.getStartDate());
-        rent.setStatus("0");
-        rent.setRemark("合同 " + c.getContractNo() + " 首期月租");
-        opsMapper.insertBill(rent);
+        opsMapper.insertBill(buildContractBill(c, h, "押金", "签约押金", c.getDeposit(),
+                "合同 " + c.getContractNo() + " 自动生成"));
+        opsMapper.insertBill(buildContractBill(c, h, "租金", c.getStartDate().substring(0, 7) + " 首期",
+                c.getMonthlyRent(), "合同 " + c.getContractNo() + " 首期月租"));
 
         pushMessage(c.getTenantId(), "租约签约生效",
                 "您已签约「" + h.getTitle() + "」，合同编号 " + c.getContractNo() + "，押金与首期租金账单已生成。",
                 "bill");
         redisService.evictHouse(h.getHouseId());
         return c;
+    }
+
+    private SrBill buildContractBill(SrContract c, SrHouse h, String billType, String billPeriod,
+            BigDecimal amount, String remark)
+    {
+        SrBill bill = new SrBill();
+        bill.setBillNo(genNo("BL"));
+        bill.setContractId(c.getContractId());
+        bill.setHouseId(h.getHouseId());
+        bill.setHouseTitle(h.getTitle());
+        bill.setTenantId(c.getTenantId());
+        bill.setTenantName(c.getTenantName());
+        bill.setBillType(billType);
+        bill.setBillPeriod(billPeriod);
+        bill.setAmount(amount);
+        bill.setDueDate(c.getStartDate());
+        bill.setStatus("0");
+        bill.setRemark(remark);
+        return bill;
     }
 
     @Transactional(rollbackFor = Exception.class)
@@ -572,7 +596,7 @@ public class SrRentalService
         List<SrAlertRule> rules = opsMapper.selectEnabledRulesByType(dev.getDeviceType());
         for (SrAlertRule r : rules)
         {
-            if (metricName.equals(r.getMetricName()) && matchThreshold(metricValue, r.getCompareOp(), r.getThresholdVal()))
+            if (Objects.equals(metricName, r.getMetricName()) && matchThreshold(metricValue, r.getCompareOp(), r.getThresholdVal()))
             {
                 data.setIsAlert("1");
                 data.setAlertLevel(r.getSeverity());
@@ -647,17 +671,37 @@ public class SrRentalService
         return stats;
     }
 
+    private String todayBasicIsoDate()
+    {
+        LocalDate today = LocalDate.now();
+        if (!today.equals(cachedDateKey))
+        {
+            cachedBasicIsoDate = today.format(DateTimeFormatter.BASIC_ISO_DATE);
+            cachedDateKey = today;
+        }
+        return cachedBasicIsoDate;
+    }
+
     private String genUniqueBookingNo()
     {
-        String date = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
-        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12).toUpperCase(Locale.ROOT);
-        return "BK" + date + suffix;
+        String date = todayBasicIsoDate();
+        // 保留 UUID.randomUUID() 提供的 48-bit 密码学随机熵，零中间字符串分配直接格式化为 12 位大写十六进制
+        long entropy48 = UUID.randomUUID().getMostSignificantBits() >>> 16;
+        char[] buf = new char[22];
+        buf[0] = 'B';
+        buf[1] = 'K';
+        date.getChars(0, 8, buf, 2);
+        for (int i = 21; i >= 10; i--)
+        {
+            buf[i] = HEX_UPPER[(int) (entropy48 & 0xFL)];
+            entropy48 >>>= 4;
+        }
+        return new String(buf);
     }
 
     private String genNo(String prefix)
     {
-        String date = LocalDate.now().format(DateTimeFormatter.BASIC_ISO_DATE);
-        int rnd = 1000 + new Random().nextInt(9000);
-        return prefix + date + rnd;
+        int rnd = ThreadLocalRandom.current().nextInt(1000, 10000);
+        return prefix + todayBasicIsoDate() + rnd;
     }
 }
